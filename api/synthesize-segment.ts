@@ -2,7 +2,42 @@ import { GoogleGenAI } from "@google/genai";
 
 const VALID_VOICES = ["Puck", "Charon", "Fenrir", "Kore", "Zephyr"] as const;
 
-// In-memory LRU cache for synthesized TTS segments to prevent redundant API calls and 429 rate limits
+/**
+ * Case-insensitive lookup for the Gemini API key in process.env.
+ * Supports GEMINI_API_KEY, Gemini_API_Key, gemini_api_key, GOOGLE_API_KEY, VITE_GEMINI_API_KEY, etc.
+ */
+function resolveGeminiApiKey(): string | undefined {
+  const directCandidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.Gemini_API_Key,
+    process.env.gemini_api_key,
+    process.env.GOOGLE_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of directCandidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+
+  for (const [key, val] of Object.entries(process.env)) {
+    const lower = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (
+      (lower === "geminiapikey" ||
+        lower === "googleapikey" ||
+        lower === "vitegeminiapikey" ||
+        lower.includes("geminiapi") ||
+        lower.includes("geminikey")) &&
+      typeof val === "string" &&
+      val.trim().length > 0
+    ) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
 const TTS_CACHE_MAX = 120;
 const ttsAudioCache = new Map<string, { audioBase64: string; appliedStyle: string }>();
 
@@ -114,7 +149,7 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
     return {
       status: 429,
       message:
-        "Đã đạt giới hạn tần suất gọi API miễn phí (429 Resource Exhausted). Vui lòng đợi khoảng 15–30 giây rồi bấm thử lại, hoặc chọn API Key có bật thanh toán (Paid Tier) trong mục Settings > Secrets.",
+        "Đã đạt giới hạn tần suất gọi API miễn phí (429 Resource Exhausted). Vui lòng đợi khoảng 15–30 giây rồi bấm thử lại, hoặc chọn API Key có bật thanh toán (Paid Tier).",
     };
   }
 
@@ -122,11 +157,10 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
     return {
       status: 400,
       message:
-        "API Key không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại GEMINI_API_KEY trong Settings > Secrets (hoặc Environment Variables trên Vercel).",
+        "API Key không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại giá trị GEMINI_API_KEY trong Settings > Secrets (hoặc Environment Variables trên Vercel).",
     };
   }
 
-  // Note: Never return HTTP 502/503/504 directly because AI Studio Nginx intercepts 502/503/504 and replaces JSON with warmup.html!
   if (rawStatus === 503 || raw.includes("503") || raw.includes("UNAVAILABLE")) {
     return {
       status: 429,
@@ -147,10 +181,11 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const apiKey = resolveGeminiApiKey();
+    if (!apiKey) {
       return res.status(400).json({
         error:
-          "Chưa tìm thấy biến môi trường GEMINI_API_KEY trên máy chủ. Nếu bạn triển khai trên Vercel, hãy vào Project Settings > Environment Variables để thêm GEMINI_API_KEY rồi Redeploy.",
+          "Chưa tìm thấy biến môi trường GEMINI_API_KEY (hoặc Gemini_API_Key) trên máy chủ. Lưu ý trên Vercel: sau khi thêm biến môi trường trong Project Settings > Environment Variables, bạn bắt buộc phải vào tab Deployments > bấm biểu tượng 3 chấm > chọn Redeploy thì biến mới có hiệu lực.",
       });
     }
 
@@ -184,7 +219,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const ttsAi = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       apiVersion: "v1beta",
       httpOptions: {
         headers: {
@@ -194,22 +229,33 @@ export default async function handler(req: any, res: any) {
     });
 
     const ttsModelPlan = [
-      { model: "gemini-3.8-flash-lite-tts", backoffMs: 0 },
-      { model: "gemini-3.8-flash-tts", backoffMs: 1800 },
-      { model: "gemini-3.8-flash-lite-tts", backoffMs: 3500 },
-      { model: "gemini-3.8-flash-tts", backoffMs: 6000 },
+      { model: "gemini-3.8-flash-lite-tts", backoffMs: 0, useSpeechMetadata: true },
+      { model: "gemini-3.8-flash-tts", backoffMs: 1500, useSpeechMetadata: true },
+      { model: "gemini-3.8-flash-lite-tts", backoffMs: 3000, useSpeechMetadata: false },
+      { model: "gemini-3.8-flash-tts", backoffMs: 5000, useSpeechMetadata: true },
     ];
 
     let base64Audio: string | undefined;
     let lastErr: any = null;
 
     for (let i = 0; i < ttsModelPlan.length; i++) {
-      const { model: modelName, backoffMs } = ttsModelPlan[i];
+      const { model: modelName, backoffMs, useSpeechMetadata } = ttsModelPlan[i];
       if (backoffMs > 0) {
         await sleep(backoffMs);
       }
 
       try {
+        const partPayload: any = useSpeechMetadata
+          ? {
+              text: text.trim(),
+              speechMetadata: {
+                style: combinedStyle,
+              },
+            }
+          : {
+              text: text.trim(),
+            };
+
         const response = await enqueuePacedTts(() =>
           withTimeout(
             ttsAi.models.generateContent({
@@ -217,14 +263,7 @@ export default async function handler(req: any, res: any) {
               contents: [
                 {
                   role: "user",
-                  parts: [
-                    {
-                      text: text.trim(),
-                      speechMetadata: {
-                        style: combinedStyle,
-                      },
-                    },
-                  ],
+                  parts: [partPayload],
                 },
               ],
               config: {
