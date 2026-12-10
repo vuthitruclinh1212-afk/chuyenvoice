@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 
 const VALID_VOICES = ["Puck", "Charon", "Fenrir", "Kore", "Zephyr"] as const;
+type VoiceId = (typeof VALID_VOICES)[number];
 
 /**
  * Case-insensitive lookup for the Gemini API key in process.env.
@@ -38,10 +39,10 @@ function resolveGeminiApiKey(): string | undefined {
   return undefined;
 }
 
-const TTS_CACHE_MAX = 120;
-const ttsAudioCache = new Map<string, { audioBase64: string; appliedStyle: string }>();
+const TTS_CACHE_MAX = 80;
+const ttsAudioCache = new Map<string, string>();
 
-function getCachedTts(key: string) {
+function getCachedTts(key: string): string | undefined {
   const hit = ttsAudioCache.get(key);
   if (hit) {
     ttsAudioCache.delete(key);
@@ -50,34 +51,122 @@ function getCachedTts(key: string) {
   return hit;
 }
 
-function setCachedTts(key: string, value: { audioBase64: string; appliedStyle: string }) {
+function setCachedTts(key: string, audioBase64: string) {
   if (ttsAudioCache.size >= TTS_CACHE_MAX) {
     const oldestKey = ttsAudioCache.keys().next().value;
     if (oldestKey) ttsAudioCache.delete(oldestKey);
   }
-  ttsAudioCache.set(key, value);
+  ttsAudioCache.set(key, audioBase64);
 }
 
-let lastTtsCallTimestamp = 0;
-let ttsQueuePromise: Promise<any> = Promise.resolve();
-const MIN_TTS_INTERVAL_MS = 1100;
+const FEMALE_HINTS = [
+  "lan", "mai", "hương", "huong", "linh", "thảo", "thao", "hà", "ha", "ngọc", "ngoc",
+  "trang", "vy", "yến", "yen", "nhung", "hạnh", "hanh", "nga", "thúy", "thuy", "ân",
+  "cô", "bà", "chị", "em gái", "mẹ", "nàng", "nữ",
+  "elena", "sarah", "emma", "olivia", "sophia", "anna", "alice", "mary", "lisa", "jessica", "rachel", "claire", "woman", "girl", "mother", "sister",
+  "苏晴", "小雨", "芳", "娜", "敏", "静", "丽", "淑", "婷", "晴", "雪", "女", "姐", "妈", "姑娘", "女士", "小姐"
+];
+
+const MALE_HINTS = [
+  "minh", "nam", "hoàng", "hoang", "hùng", "hung", "tuấn", "tuan", "dũng", "dung",
+  "hải", "hai", "long", "khang", "bảo", "bao", "quân", "quan", "đức", "duc", "thắng",
+  "anh", "ông", "chú", "bác", "cậu", "cha", "bố", "chàng",
+  "alex", "david", "john", "michael", "james", "robert", "william", "daniel", "mark", "paul", "kevin", "man", "boy", "father", "brother",
+  "林峰", "陈伟", "张", "伟", "强", "磊", "军", "勇", "杰", "峰", "浩", "男", "哥", "爸", "先生"
+];
+
+function inferGenderLocal(speakerName: string, textSample: string): "male" | "female" {
+  const lowerName = speakerName.toLowerCase().trim();
+  for (const kw of FEMALE_HINTS) {
+    if (lowerName.includes(kw)) return "female";
+  }
+  for (const kw of MALE_HINTS) {
+    if (lowerName.includes(kw)) return "male";
+  }
+  const lowerText = textSample.toLowerCase();
+  if (/\b(em|cô|chị|nàng|she|her|她)\b/.test(lowerText) && !/\b(anh|ông|he|him|他)\b/.test(lowerText)) {
+    return "female";
+  }
+  return "male";
+}
+
+interface ParsedTurn {
+  speakerTag: "Nam" | "Nu";
+  cleanText: string;
+}
+
+/**
+ * Lightweight zero-token local parser that groups full text into Male ("Nam") and Female ("Nu")
+ * turns so the entire script is synthesized in ONE SINGLE TTS API call.
+ */
+function buildCompactMultiSpeakerTurns(rawText: string): {
+  turns: ParsedTurn[];
+  hasBothGenders: boolean;
+  singleGender: "male" | "female";
+} {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const speakerGenderCache = new Map<string, "male" | "female">();
+  const speakerRegex = /^([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
+
+  const rawTurns: ParsedTurn[] = [];
+  let hasMale = false;
+  let hasFemale = false;
+
+  for (const line of lines) {
+    const match = line.match(speakerRegex);
+    let gender: "male" | "female" = "male";
+    let spoken = line;
+
+    if (match) {
+      const name = match[1].trim();
+      spoken = match[3].trim();
+      const isNarrator = /^(người dẫn chuyện|dẫn chuyện|narrator|旁白)$/i.test(name);
+      if (isNarrator) {
+        gender = "male";
+      } else {
+        const key = name.toLowerCase();
+        if (!speakerGenderCache.has(key)) {
+          speakerGenderCache.set(key, inferGenderLocal(name, spoken));
+        }
+        gender = speakerGenderCache.get(key)!;
+      }
+    }
+
+    // Remove stage directions in parentheses like "(trầm ấm)" so they aren't spoken aloud
+    spoken = spoken
+      .replace(/[(\[（][^)\]）]{1,35}[)\]）]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!spoken) continue;
+
+    if (gender === "female") hasFemale = true;
+    else hasMale = true;
+
+    const tag: "Nam" | "Nu" = gender === "female" ? "Nu" : "Nam";
+
+    // Merge consecutive lines of the same gender to minimize part count & token overhead
+    const prev = rawTurns[rawTurns.length - 1];
+    if (prev && prev.speakerTag === tag) {
+      prev.cleanText += " " + spoken;
+    } else {
+      rawTurns.push({ speakerTag: tag, cleanText: spoken });
+    }
+  }
+
+  return {
+    turns: rawTurns,
+    hasBothGenders: hasMale && hasFemale,
+    singleGender: hasFemale && !hasMale ? "female" : "male",
+  };
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function enqueuePacedTts<T>(task: () => Promise<T>): Promise<T> {
-  const next = ttsQueuePromise.then(async () => {
-    const now = Date.now();
-    const elapsed = now - lastTtsCallTimestamp;
-    if (elapsed < MIN_TTS_INTERVAL_MS) {
-      await sleep(MIN_TTS_INTERVAL_MS - elapsed);
-    }
-    lastTtsCallTimestamp = Date.now();
-    return task();
-  });
-  ttsQueuePromise = next.catch(() => {});
-  return next;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
@@ -97,50 +186,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string)
   });
 }
 
-function buildLanguageInstruction(lang: string): string {
-  switch (lang) {
-    case "vi":
-      return "Native, crystal-clear standard Vietnamese pronunciation with accurate 6 tones, natural phrasing, and warm studio clarity.";
-    case "zh":
-      return "Native, crystal-clear standard Mandarin Chinese (Putonghua) pronunciation with accurate 4 tones and expressive studio articulation.";
-    case "en":
-    default:
-      return "Native, crystal-clear expressive English pronunciation with natural studio articulation and prosody.";
-  }
-}
-
-function buildSpeedInstruction(speed: number): string {
-  if (speed <= 0.75) {
-    return "Very slow, deliberate, paused speaking pace.";
-  }
-  if (speed < 0.95) {
-    return "Slightly slow, calm, unhurried speaking pace.";
-  }
-  if (speed >= 1.4) {
-    return "Rapid, energetic, fast-paced speaking delivery.";
-  }
-  if (speed > 1.08) {
-    return "Brisk, lively, slightly faster than average speaking pace.";
-  }
-  return "Natural, balanced conversational speaking pace.";
-}
-
-function buildPitchInstruction(pitchSemitones: number): string {
-  if (pitchSemitones <= -3) {
-    return "Deep, low-pitched, resonant chest voice register.";
-  }
-  if (pitchSemitones < -0.5) {
-    return "Slightly lower-pitched, warm vocal register.";
-  }
-  if (pitchSemitones >= 3) {
-    return "Bright, noticeably higher-pitched, light vocal register.";
-  }
-  if (pitchSemitones > 0.5) {
-    return "Slightly higher-pitched, clear and bright vocal register.";
-  }
-  return "Natural balanced vocal pitch.";
-}
-
 function formatCleanTtsError(error: any): { status: number; message: string } {
   const rawStatus = typeof error?.status === "number" ? error.status : 500;
   const raw = typeof error?.message === "string" ? error.message : "";
@@ -149,7 +194,7 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
     return {
       status: 429,
       message:
-        "Đã đạt giới hạn tần suất gọi API miễn phí (429 Resource Exhausted). Vui lòng đợi khoảng 15–30 giây rồi bấm thử lại, hoặc chọn API Key có bật thanh toán (Paid Tier).",
+        "API Key đã chạm giới hạn tần suất gọi miễn phí (429). Vui lòng đợi khoảng 15–20 giây rồi bấm tạo lại.",
     };
   }
 
@@ -157,7 +202,7 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
     return {
       status: 400,
       message:
-        "API Key không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại giá trị GEMINI_API_KEY trong Settings > Secrets (hoặc Environment Variables trên Vercel).",
+        "API Key không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại GEMINI_API_KEY.",
     };
   }
 
@@ -165,7 +210,7 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
     return {
       status: 429,
       message:
-        "Máy chủ giọng nói AI đang có lượng truy cập cao đột biến. Vui lòng đợi vài giây rồi bấm thử lại.",
+        "Máy chủ giọng nói AI đang bận tạm thời (503). Vui lòng bấm thử lại sau vài giây.",
     };
   }
 
@@ -185,35 +230,37 @@ export default async function handler(req: any, res: any) {
     if (!apiKey) {
       return res.status(400).json({
         error:
-          "Chưa tìm thấy biến môi trường GEMINI_API_KEY (hoặc Gemini_API_Key) trên máy chủ. Lưu ý trên Vercel: sau khi thêm biến môi trường trong Project Settings > Environment Variables, bạn bắt buộc phải vào tab Deployments > bấm biểu tượng 3 chấm > chọn Redeploy thì biến mới có hiệu lực.",
+          "Chưa tìm thấy biến môi trường GEMINI_API_KEY (hoặc Gemini_API_Key) trên máy chủ. Nếu dùng Vercel, hãy bấm Redeploy sau khi thêm biến môi trường.",
       });
     }
 
     const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-    const { text, voiceName, stylePrompt, emotion, language = "vi", speed = 1.0, pitch = 0 } = body;
+    const {
+      text,
+      mode = "auto_multi", // "auto_multi" | "single"
+      maleVoice = "Charon",
+      femaleVoice = "Kore",
+      singleVoice = "Kore",
+      stylePrompt = "Natural, clear, expressive",
+    } = body;
 
     if (!text || typeof text !== "string" || !text.trim()) {
-      return res.status(400).json({ error: "Nội dung câu thoại không được để trống." });
+      return res.status(400).json({ error: "Vui lòng nhập văn bản cần chuyển thành giọng nói." });
     }
 
-    const selectedVoice = VALID_VOICES.includes(voiceName) ? voiceName : "Kore";
-    const numericSpeed = typeof speed === "number" ? Math.min(2.0, Math.max(0.5, speed)) : 1.0;
-    const numericPitch = typeof pitch === "number" ? Math.min(6, Math.max(-6, pitch)) : 0;
+    const chosenMale: VoiceId = VALID_VOICES.includes(maleVoice) ? maleVoice : "Charon";
+    const chosenFemale: VoiceId = VALID_VOICES.includes(femaleVoice) ? femaleVoice : "Kore";
+    const chosenSingle: VoiceId = VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
 
-    const langDirective = buildLanguageInstruction(language);
-    const speedDirective = buildSpeedInstruction(numericSpeed);
-    const pitchDirective = buildPitchInstruction(numericPitch);
-    const emotionDirective = stylePrompt || emotion || "Expressive, clear, natural human emotion.";
+    // Ultra-compact style string (< 8 words) to save maximum input tokens
+    const compactStyle = String(stylePrompt || "Natural expressive").slice(0, 60);
 
-    const combinedStyle = `${langDirective} ${emotionDirective} ${pitchDirective} ${speedDirective}`;
-
-    const cacheKey = `${selectedVoice}|${language}|${emotionDirective}|${text.trim()}`;
-    const cached = getCachedTts(cacheKey);
-    if (cached) {
+    const cacheKey = `${mode}|${chosenMale}|${chosenFemale}|${chosenSingle}|${compactStyle}|${text.trim()}`;
+    const cachedAudio = getCachedTts(cacheKey);
+    if (cachedAudio) {
       return res.status(200).json({
-        audioBase64: cached.audioBase64,
+        audioBase64: cachedAudio,
         mimeType: "audio/wav",
-        appliedStyle: cached.appliedStyle,
         cached: true,
       });
     }
@@ -228,77 +275,127 @@ export default async function handler(req: any, res: any) {
       },
     });
 
-    const ttsModelPlan = [
-      { model: "gemini-3.8-flash-lite-tts", backoffMs: 0, useSpeechMetadata: true },
-      { model: "gemini-3.8-flash-tts", backoffMs: 1500, useSpeechMetadata: true },
-      { model: "gemini-3.8-flash-lite-tts", backoffMs: 3000, useSpeechMetadata: false },
-      { model: "gemini-3.8-flash-tts", backoffMs: 5000, useSpeechMetadata: true },
-    ];
+    const parsed = buildCompactMultiSpeakerTurns(text);
+    const useMultiSpeaker = mode === "auto_multi" && parsed.hasBothGenders && parsed.turns.length > 1;
 
     let base64Audio: string | undefined;
     let lastErr: any = null;
 
-    for (let i = 0; i < ttsModelPlan.length; i++) {
-      const { model: modelName, backoffMs, useSpeechMetadata } = ttsModelPlan[i];
-      if (backoffMs > 0) {
-        await sleep(backoffMs);
-      }
+    if (useMultiSpeaker) {
+      // ONE single API call for the entire multi-speaker dialogue using multiSpeakerVoiceConfig
+      const multiParts = parsed.turns.map((t) => ({
+        text: `${t.speakerTag}: ${t.cleanText}`,
+        speechMetadata: {
+          speaker: t.speakerTag,
+          style: compactStyle,
+        },
+      }));
 
-      try {
-        const partPayload: any = useSpeechMetadata
-          ? {
-              text: text.trim(),
-              speechMetadata: {
-                style: combinedStyle,
-              },
-            }
-          : {
-              text: text.trim(),
-            };
-
-        const response = await enqueuePacedTts(() =>
-          withTimeout(
+      const modelsToTry = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+      for (let i = 0; i < modelsToTry.length; i++) {
+        if (i > 0) await sleep(1500);
+        try {
+          const response = await withTimeout(
             ttsAi.models.generateContent({
-              model: modelName,
+              model: modelsToTry[i],
+              contents: [{ role: "user", parts: multiParts }],
+              config: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  multiSpeakerVoiceConfig: {
+                    speakerVoiceConfigs: [
+                      {
+                        speaker: "Nam",
+                        voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenMale } },
+                      },
+                      {
+                        speaker: "Nu",
+                        voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenFemale } },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            35000,
+            "Multi-speaker TTS timeout"
+          );
+          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) break;
+        } catch (err: any) {
+          lastErr = err;
+        }
+      }
+    }
+
+    // If single speaker mode (or fallback if multi-speaker call hit a temporary limit),
+    // synthesize the entire text in ONE single-speaker call
+    if (!base64Audio) {
+      const cleanFullText =
+        parsed.turns.length > 0
+          ? parsed.turns.map((t) => t.cleanText).join(" ")
+          : text.trim();
+
+      const activeVoice: VoiceId =
+        mode === "single"
+          ? chosenSingle
+          : parsed.singleGender === "female"
+          ? chosenFemale
+          : chosenMale;
+
+      const singleAttempts = [
+        { model: "gemini-3.8-flash-lite-tts", wait: 0 },
+        { model: "gemini-3.8-flash-tts", wait: 1500 },
+        { model: "gemini-3.8-flash-lite-tts", wait: 3000 },
+      ];
+
+      for (const attempt of singleAttempts) {
+        if (attempt.wait > 0) await sleep(attempt.wait);
+        try {
+          const response = await withTimeout(
+            ttsAi.models.generateContent({
+              model: attempt.model,
               contents: [
                 {
                   role: "user",
-                  parts: [partPayload],
+                  parts: [
+                    {
+                      text: cleanFullText,
+                      speechMetadata: { style: compactStyle },
+                    },
+                  ],
                 },
               ],
               config: {
                 responseModalities: ["AUDIO"],
                 speechConfig: {
                   voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: selectedVoice },
+                    prebuiltVoiceConfig: { voiceName: activeVoice },
                   },
                 },
               },
             }),
-            22000,
-            `Timeout on ${modelName}`
-          )
-        );
-
-        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) {
-          break;
+            35000,
+            "Single-speaker TTS timeout"
+          );
+          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) break;
+        } catch (err: any) {
+          lastErr = err;
         }
-      } catch (err: any) {
-        lastErr = err;
       }
     }
 
     if (!base64Audio) {
-      throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh cho câu thoại này.");
+      throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh.");
     }
 
-    setCachedTts(cacheKey, { audioBase64: base64Audio, appliedStyle: combinedStyle });
+    setCachedTts(cacheKey, base64Audio);
 
     return res.status(200).json({
       audioBase64: base64Audio,
       mimeType: "audio/wav",
-      appliedStyle: combinedStyle,
+      modeUsed: useMultiSpeaker ? "multi_speaker_1_call" : "single_speaker_1_call",
     });
   } catch (error: any) {
     const formatted = formatCleanTtsError(error);

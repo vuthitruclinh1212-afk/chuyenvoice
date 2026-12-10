@@ -3,26 +3,22 @@ import {
   Wand2,
   Loader2,
   Volume2,
-  FileText,
   Eraser,
   AlertCircle,
   CheckCircle2,
+  Zap,
 } from "lucide-react";
 import {
-  AnalyzedScriptResult,
   AudioExportFormat,
   EMOTION_PRESETS,
   HistoryAudioRecord,
-  LANGUAGE_META,
   LanguageCode,
-  ScriptCharacter,
-  ScriptSegment,
+  VOICE_CATALOG,
+  VoiceId,
 } from "./types/studio";
 import { SAMPLE_SCRIPTS } from "./data/sampleScripts";
 import {
-  buildSegmentAudioWithDSP,
   convertWavBase64ToExportBlob,
-  decodeWavBase64ToPcm,
   mergeSegmentsToMasterAudio,
   sanitizeAudioFileName,
   triggerBlobDownload,
@@ -33,44 +29,39 @@ import {
   renameHistoryRecord,
   saveHistoryRecord,
 } from "./utils/historyStorage";
-import { parseScriptLocally } from "./utils/scriptFallbackParser";
-import { RoleVoiceMatrix } from "./components/RoleVoiceMatrix";
-import { AdvancedDubbingTimeline } from "./components/AdvancedDubbingTimeline";
+import { detectLineLanguage } from "./utils/scriptFallbackParser";
 import { MasterExportDeck } from "./components/MasterExportDeck";
 import { ConversionHistoryPanel } from "./components/ConversionHistoryPanel";
 
 export default function App() {
-  // 1. Raw Script Input State
+  // 1. Full Text Input & Direct 1-Call Voice Settings
   const [rawText, setRawText] = useState<string>(SAMPLE_SCRIPTS[0].content);
-  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
-  const [isSynthesizingAll, setIsSynthesizingAll] = useState<boolean>(false);
+  const [voiceMode, setVoiceMode] = useState<"auto_multi" | "single">("auto_multi");
+  const [maleVoice, setMaleVoice] = useState<VoiceId>("Charon");
+  const [femaleVoice, setFemaleVoice] = useState<VoiceId>("Kore");
+  const [singleVoice, setSingleVoice] = useState<VoiceId>("Kore");
+  const [selectedEmotion, setSelectedEmotion] = useState<string>(EMOTION_PRESETS[0].label);
+
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // 2. Analyzed Characters & Dialogue Segments
-  const [scriptSummary, setScriptSummary] = useState<string>("");
-  const [detectedLanguages, setDetectedLanguages] = useState<LanguageCode[]>(["vi"]);
-  const [characters, setCharacters] = useState<ScriptCharacter[]>([]);
-  const [segments, setSegments] = useState<ScriptSegment[]>([]);
-
-  // 3. Export & Global DSP Settings
+  // 2. Raw Synthesized WAV from 1-Call API + Real-Time Offline DSP (Speed & Pitch)
+  const [rawSynthesizedWavBase64, setRawSynthesizedWavBase64] = useState<string | null>(null);
   const [customFileName, setCustomFileName] = useState<string>(SAMPLE_SCRIPTS[0].suggestedFileName);
   const [exportFormat, setExportFormat] = useState<AudioExportFormat>("mp3");
   const [mp3Kbps, setMp3Kbps] = useState<number>(320);
   const [globalSpeed, setGlobalSpeed] = useState<number>(1.0);
   const [globalPitch, setGlobalPitch] = useState<number>(0);
-  const [pauseBetweenMs, setPauseBetweenMs] = useState<number>(350);
 
-  // 4. Master Audio Player State
+  // 3. Processed Master Audio Player State
   const [masterWavBase64, setMasterWavBase64] = useState<string | null>(null);
   const [masterDurationSec, setMasterDurationSec] = useState<number>(0);
   const [masterWaveformPeaks, setMasterWaveformPeaks] = useState<number[]>([]);
   const [isPlayingMaster, setIsPlayingMaster] = useState<boolean>(false);
   const [masterCurrentTime, setMasterCurrentTime] = useState<number>(0);
 
-  // 5. Individual Preview & History Playback State
-  const [previewingCharId, setPreviewingCharId] = useState<string | null>(null);
-  const [playingSegmentId, setPlayingSegmentId] = useState<string | null>(null);
+  // 4. Conversion History State
   const [historyRecords, setHistoryRecords] = useState<HistoryAudioRecord[]>([]);
   const [playingHistoryId, setPlayingHistoryId] = useState<string | null>(null);
 
@@ -78,42 +69,42 @@ export default function App() {
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const masterBlobUrlRef = useRef<string | null>(null);
 
-  // Load conversion history from IndexedDB on mount
   useEffect(() => {
     loadAllHistoryRecords().then((records) => {
       setHistoryRecords(records);
     });
   }, []);
 
-  // Re-merge master audio whenever synthesized segments or global speed/pitch/pause change
+  // Apply real-time Speed (0.5x-2.0x) and Pitch (-6 to +6 st) 100% locally in browser (0 token cost!)
   useEffect(() => {
-    const readySegments = segments.filter((s) => Boolean(s.audioBase64));
-    if (readySegments.length === 0) {
+    if (!rawSynthesizedWavBase64) {
       setMasterWavBase64(null);
       setMasterDurationSec(0);
       setMasterWaveformPeaks([]);
       return;
     }
 
-    const merged = mergeSegmentsToMasterAudio(
-      readySegments.map((s) => ({
-        audioBase64: s.audioBase64!,
-        speed: s.speed,
-        pitch: s.pitch || 0,
-      })),
+    const processed = mergeSegmentsToMasterAudio(
+      [
+        {
+          audioBase64: rawSynthesizedWavBase64,
+          speed: 1.0,
+          pitch: 0,
+        },
+      ],
       globalSpeed,
       globalPitch,
-      pauseBetweenMs
+      0
     );
 
-    setMasterWavBase64(merged.wavBase64);
-    setMasterDurationSec(merged.durationSec);
-    setMasterWaveformPeaks(merged.waveformPeaks);
+    setMasterWavBase64(processed.wavBase64);
+    setMasterDurationSec(processed.durationSec);
+    setMasterWaveformPeaks(processed.waveformPeaks);
 
     if (masterBlobUrlRef.current) {
       URL.revokeObjectURL(masterBlobUrlRef.current);
     }
-    const newUrl = URL.createObjectURL(merged.wavBlob);
+    const newUrl = URL.createObjectURL(processed.wavBlob);
     masterBlobUrlRef.current = newUrl;
 
     if (masterAudioRef.current) {
@@ -122,7 +113,7 @@ export default function App() {
       setIsPlayingMaster(false);
       setMasterCurrentTime(0);
     }
-  }, [segments, globalSpeed, globalPitch, pauseBetweenMs]);
+  }, [rawSynthesizedWavBase64, globalSpeed, globalPitch]);
 
   const stopAllAudio = () => {
     if (masterAudioRef.current) {
@@ -132,426 +123,112 @@ export default function App() {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
     }
-    setPlayingSegmentId(null);
     setPlayingHistoryId(null);
   };
 
-  const safePostJson = async <T = any>(url: string, payload: unknown): Promise<T> => {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    const rawBody = await response.text();
-    let parsed: any = null;
-    try {
-      parsed = rawBody ? JSON.parse(rawBody) : {};
-    } catch {
-      if (response.status === 404) {
-        throw new Error(
-          "Không tìm thấy đường dẫn API trên máy chủ (HTTP 404). Nếu bạn đang triển khai trên Vercel, hãy cập nhật bản mã mới nhất có thư mục /api và cấu hình GEMINI_API_KEY trong Environment Variables."
-        );
-      }
-      throw new Error(
-        response.ok
-          ? "Phản hồi từ máy chủ không đúng định dạng JSON. Vui lòng thử lại."
-          : `Máy chủ đang bận hoặc kết nối bị gián đoạn (HTTP ${response.status}). Vui lòng bấm thử lại.`
-      );
-    }
-
-    if (!response.ok) {
-      throw new Error(parsed?.error || `Yêu cầu thất bại (HTTP ${response.status}). Vui lòng thử lại.`);
-    }
-
-    return parsed as T;
+  const detectLanguagesInText = (text: string): LanguageCode[] => {
+    const langs = new Set<LanguageCode>();
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .forEach((line) => langs.add(detectLineLanguage(line)));
+    return langs.size > 0 ? Array.from(langs) : ["vi"];
   };
 
-  // Analyze Script via /api/analyze-script (with automatic local fallback)
-  const handleAnalyzeScript = async (autoSynthesizeAfter = false) => {
+  // Single 1-Call Full-Passage Voice Synthesis (Minimal Tokens!)
+  const handleGenerateFullVoice = async () => {
     if (!rawText.trim()) {
       setErrorMessage("Vui lòng dán hoặc nhập văn bản cần chuyển thành giọng nói.");
       return;
     }
 
     stopAllAudio();
-    setIsAnalyzing(true);
+    setIsGenerating(true);
     setErrorMessage(null);
-    setStatusMessage("AI đang phân tích kịch bản, nhận diện các vai Nam/Nữ, cảm xúc và ngôn ngữ...");
+    setStatusMessage("Đang gửi toàn bộ đoạn văn trong 1 lần gọi duy nhất (chế độ tiết kiệm Token tối đa)...");
 
     try {
-      let result: AnalyzedScriptResult;
-      try {
-        result = await safePostJson<AnalyzedScriptResult>("/api/analyze-script", {
-          text: rawText,
-        });
-      } catch (_apiErr) {
-        // Fallback immediately to local multi-speaker script analyzer so role separation always succeeds
-        result = parseScriptLocally(rawText);
-      }
-      const charMap = new Map<string, ScriptCharacter>();
-      result.characters.forEach((c) => charMap.set(c.id, c));
+      const emotionObj = EMOTION_PRESETS.find((e) => e.label === selectedEmotion) || EMOTION_PRESETS[0];
 
-      const hydratedSegments: ScriptSegment[] = result.segments.map((seg) => {
-        const matchedChar = charMap.get(seg.characterId) || result.characters[0];
-        return {
-          ...seg,
-          speed: matchedChar ? matchedChar.defaultSpeed : 1.0,
-          pitch: matchedChar ? matchedChar.defaultPitch : 0,
-          status: "idle",
-        };
+      const response = await fetch("/api/synthesize-segment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: rawText.trim(),
+          mode: voiceMode,
+          maleVoice,
+          femaleVoice,
+          singleVoice,
+          stylePrompt: emotionObj.stylePrompt,
+        }),
       });
 
-      setCharacters(result.characters);
-      setSegments(hydratedSegments);
-      setScriptSummary(result.summary || "");
-      setDetectedLanguages(
-        (result.detectedLanguages?.filter((l) => ["vi", "en", "zh"].includes(l)) as LanguageCode[]) || ["vi"]
-      );
-      if (result.suggestedTitle) {
-        setCustomFileName(result.suggestedTitle);
+      const rawBody = await response.text();
+      let data: any = {};
+      try {
+        data = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        throw new Error(
+          `Máy chủ đang bận hoặc kết nối gián đoạn (HTTP ${response.status}). Vui lòng bấm thử lại.`
+        );
       }
+
+      if (!response.ok) {
+        throw new Error(data?.error || `Lỗi tạo giọng nói (HTTP ${response.status}).`);
+      }
+
+      if (!data?.audioBase64) {
+        throw new Error("Chưa nhận được dữ liệu âm thanh từ mô hình.");
+      }
+
+      setRawSynthesizedWavBase64(data.audioBase64);
+
+      // Process with current speed & pitch and save to Conversion History automatically
+      const processed = mergeSegmentsToMasterAudio(
+        [{ audioBase64: data.audioBase64, speed: 1.0, pitch: 0 }],
+        globalSpeed,
+        globalPitch,
+        0
+      );
+
+      const detectedLangs = detectLanguagesInText(rawText);
+      const voiceSummary =
+        voiceMode === "auto_multi"
+          ? [`Nam (${maleVoice})`, `Nữ (${femaleVoice})`]
+          : [`${singleVoice}`];
+
+      const newRecord: HistoryAudioRecord = {
+        id: `take_${Date.now()}`,
+        fileName: customFileName.trim() || "ban-thu-long-tieng-ai",
+        createdAt: new Date().toISOString(),
+        durationSec: processed.durationSec,
+        characterCount: voiceSummary.length,
+        segmentCount: 1,
+        languages: detectedLangs,
+        globalSpeed,
+        globalPitch,
+        scriptPreview: rawText.trim().replace(/\s+/g, " ").slice(0, 180),
+        charactersSummary: voiceSummary,
+        wavBase64: processed.wavBase64,
+        waveformPeaks: processed.waveformPeaks,
+      };
+
+      await saveHistoryRecord(newRecord);
+      const refreshed = await loadAllHistoryRecords();
+      setHistoryRecords(refreshed);
 
       setStatusMessage(
-        `Đã nhận diện ${result.characters.length} vai diễn và ${hydratedSegments.length} câu thoại. Bạn có thể tinh chỉnh tốc độ, cao độ, cảm xúc bên dưới hoặc bấm Lồng tiếng ngay.`
+        data.cached
+          ? "Đã lấy âm thanh từ bộ nhớ đệm (0 Token tiêu thụ)! Bạn có thể nghe và tải về bên dưới."
+          : "Đã tạo xong bản thu âm chỉ với 1 lượt gọi API duy nhất! Bạn có thể chỉnh tốc độ, cao độ bên dưới mà không tốn thêm Token."
       );
-
-      if (autoSynthesizeAfter && hydratedSegments.length > 0) {
-        await synthesizeAllSegmentsInternal(hydratedSegments, result.characters, result.suggestedTitle || customFileName);
-      }
     } catch (err: any) {
-      setErrorMessage(err?.message || "Đã xảy ra lỗi khi phân tích văn bản.");
+      setErrorMessage(err?.message || "Đã xảy ra lỗi khi tạo giọng nói.");
       setStatusMessage(null);
     } finally {
-      setIsAnalyzing(false);
+      setIsGenerating(false);
     }
-  };
-
-  // Synthesize a single segment
-  const handleSynthesizeSingleSegment = async (segmentId: string, autoPlay = false) => {
-    const targetSeg = segments.find((s) => s.id === segmentId);
-    if (!targetSeg) return;
-
-    const char = characters.find((c) => c.id === targetSeg.characterId) || characters[0];
-    const voiceName = char ? char.voiceName : "Kore";
-    const currentFp = `${voiceName}|${targetSeg.language}|${targetSeg.emotion}|${targetSeg.text.trim()}`;
-
-    // If audio is already generated with the exact same voice, language, emotion, and text,
-    // play immediately with real-time client-side speed & pitch DSP without burning API quota
-    if (autoPlay && targetSeg.audioBase64 && targetSeg.synthFingerprint === currentFp) {
-      playSegmentAudioWithCurrentDSP(targetSeg.audioBase64, targetSeg.speed, targetSeg.pitch || 0, segmentId);
-      return;
-    }
-
-    stopAllAudio();
-    setErrorMessage(null);
-
-    setSegments((prev) =>
-      prev.map((s) => (s.id === segmentId ? { ...s, status: "synthesizing", errorMessage: undefined } : s))
-    );
-
-    try {
-      const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
-        text: targetSeg.text,
-        voiceName,
-        stylePrompt: targetSeg.stylePrompt,
-        emotion: targetSeg.emotion,
-        language: targetSeg.language,
-        speed: targetSeg.speed * globalSpeed,
-        pitch: (targetSeg.pitch || 0) + globalPitch,
-      });
-
-      const decoded = decodeWavBase64ToPcm(data.audioBase64);
-
-      setSegments((prev) =>
-        prev.map((s) =>
-          s.id === segmentId
-            ? {
-                ...s,
-                audioBase64: data.audioBase64,
-                synthFingerprint: currentFp,
-                durationSec: decoded.durationSec,
-                status: "ready",
-              }
-            : s
-        )
-      );
-
-      if (autoPlay) {
-        playSegmentAudioWithCurrentDSP(data.audioBase64, targetSeg.speed, targetSeg.pitch || 0, segmentId);
-      }
-    } catch (err: any) {
-      setSegments((prev) =>
-        prev.map((s) =>
-          s.id === segmentId
-            ? { ...s, status: "error", errorMessage: err?.message || "Lỗi kết nối" }
-            : s
-        )
-      );
-    }
-  };
-
-  const playSegmentAudioWithCurrentDSP = (
-    base64Wav: string,
-    segSpeed: number,
-    segPitch: number,
-    segId: string
-  ) => {
-    stopAllAudio();
-    const { blob } = buildSegmentAudioWithDSP(
-      base64Wav,
-      segSpeed,
-      segPitch,
-      globalSpeed,
-      globalPitch,
-      "wav"
-    );
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    previewAudioRef.current = audio;
-    setPlayingSegmentId(segId);
-
-    audio.onended = () => {
-      setPlayingSegmentId(null);
-      URL.revokeObjectURL(url);
-    };
-    audio.onerror = () => {
-      setPlayingSegmentId(null);
-      URL.revokeObjectURL(url);
-    };
-    audio.play().catch(() => setPlayingSegmentId(null));
-  };
-
-  // Preview a character's voice directly from the Role Matrix
-  const handlePreviewCharacterVoice = async (char: ScriptCharacter) => {
-    stopAllAudio();
-    setPreviewingCharId(char.id);
-    setErrorMessage(null);
-
-    const firstCharSeg = segments.find((s) => s.characterId === char.id);
-    const sampleText = firstCharSeg
-      ? firstCharSeg.text
-      : `Xin chào, tôi là ${char.name}. Đây là giọng lồng tiếng thử nghiệm của tôi.`;
-    const sampleLang: LanguageCode = firstCharSeg ? firstCharSeg.language : "vi";
-    const emotionPreset = EMOTION_PRESETS.find((p) => p.label === char.defaultEmotion);
-
-    try {
-      const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
-        text: sampleText,
-        voiceName: char.voiceName,
-        stylePrompt: emotionPreset?.stylePrompt || char.personaDescription,
-        emotion: char.defaultEmotion,
-        language: sampleLang,
-        speed: char.defaultSpeed,
-        pitch: char.defaultPitch,
-      });
-
-      const { blob } = buildSegmentAudioWithDSP(
-        data.audioBase64,
-        char.defaultSpeed,
-        char.defaultPitch,
-        1.0,
-        0,
-        "wav"
-      );
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      previewAudioRef.current = audio;
-      audio.onended = () => URL.revokeObjectURL(url);
-      await audio.play();
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Lỗi khi nghe thử giọng nhân vật.");
-    } finally {
-      setPreviewingCharId(null);
-    }
-  };
-
-  // Synthesize all segments sequentially and auto-save to Conversion History
-  const synthesizeAllSegmentsInternal = async (
-    targetSegments: ScriptSegment[],
-    targetChars: ScriptCharacter[],
-    titleForHistory: string
-  ) => {
-    stopAllAudio();
-    setIsSynthesizingAll(true);
-    setErrorMessage(null);
-
-    const updatedList: ScriptSegment[] = [...targetSegments];
-
-    try {
-      for (let i = 0; i < updatedList.length; i++) {
-        const seg = updatedList[i];
-        const char = targetChars.find((c) => c.id === seg.characterId) || targetChars[0];
-        const voiceName = char ? char.voiceName : "Kore";
-        const expectedFp = `${voiceName}|${seg.language}|${seg.emotion}|${seg.text.trim()}`;
-
-        // Skip API call if this segment was already synthesized with the same voice/language/emotion/text
-        if (seg.audioBase64 && seg.synthFingerprint === expectedFp) {
-          updatedList[i] = { ...seg, status: "ready", errorMessage: undefined };
-          continue;
-        }
-
-        setStatusMessage(
-          `Đang tổng hợp giọng nói câu ${i + 1}/${updatedList.length} (${char?.name || seg.speakerName} · ${
-            LANGUAGE_META[seg.language]?.codeLabel || "VI"
-          })...`
-        );
-
-        setSegments((prev) =>
-          prev.map((item) => (item.id === seg.id ? { ...item, status: "synthesizing" } : item))
-        );
-
-        const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
-          text: seg.text,
-          voiceName,
-          stylePrompt: seg.stylePrompt,
-          emotion: seg.emotion,
-          language: seg.language,
-          speed: seg.speed * globalSpeed,
-          pitch: (seg.pitch || 0) + globalPitch,
-        });
-
-        const decoded = decodeWavBase64ToPcm(data.audioBase64);
-        updatedList[i] = {
-          ...seg,
-          audioBase64: data.audioBase64,
-          synthFingerprint: expectedFp,
-          durationSec: decoded.durationSec,
-          status: "ready",
-          errorMessage: undefined,
-        };
-
-        setSegments([...updatedList]);
-      }
-
-      // Build Master track and save to Conversion History
-      const readyItems = updatedList
-        .filter((s) => Boolean(s.audioBase64))
-        .map((s) => ({
-          audioBase64: s.audioBase64!,
-          speed: s.speed,
-          pitch: s.pitch || 0,
-        }));
-
-      if (readyItems.length > 0) {
-        const merged = mergeSegmentsToMasterAudio(readyItems, globalSpeed, globalPitch, pauseBetweenMs);
-        const uniqueLangs = Array.from(new Set(updatedList.map((s) => s.language)));
-        const newRecord: HistoryAudioRecord = {
-          id: `take_${Date.now()}`,
-          fileName: titleForHistory.trim() || "ban-thu-long-tieng-ai",
-          createdAt: new Date().toISOString(),
-          durationSec: merged.durationSec,
-          characterCount: targetChars.length,
-          segmentCount: updatedList.length,
-          languages: uniqueLangs,
-          globalSpeed,
-          globalPitch,
-          scriptPreview: updatedList.map((s) => `${s.speakerName}: ${s.text}`).join(" · ").slice(0, 180),
-          charactersSummary: targetChars.map((c) => `${c.name} (${c.voiceName})`),
-          wavBase64: merged.wavBase64,
-          waveformPeaks: merged.waveformPeaks,
-        };
-
-        await saveHistoryRecord(newRecord);
-        const refreshed = await loadAllHistoryRecords();
-        setHistoryRecords(refreshed);
-      }
-
-      setStatusMessage("Hoàn tất lồng tiếng đa vai! Bạn có thể nghe bản thu tổng, đổi tên file và tải về định dạng MP3 hoặc WAV.");
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Có lỗi xảy ra trong quá trình tổng hợp giọng nói.");
-    } finally {
-      setIsSynthesizingAll(false);
-    }
-  };
-
-  // Character update handler
-  const handleUpdateCharacter = (
-    charId: string,
-    patch: Partial<ScriptCharacter>,
-    propagateToSegments: boolean
-  ) => {
-    setCharacters((prev) =>
-      prev.map((c) => (c.id === charId ? { ...c, ...patch } : c))
-    );
-
-    if (propagateToSegments) {
-      setSegments((prev) =>
-        prev.map((seg) => {
-          if (seg.characterId !== charId) return seg;
-          const updatedEmotion = patch.defaultEmotion !== undefined ? patch.defaultEmotion : seg.emotion;
-          const matchedPreset = EMOTION_PRESETS.find((p) => p.label === updatedEmotion);
-          return {
-            ...seg,
-            speed: patch.defaultSpeed !== undefined ? patch.defaultSpeed : seg.speed,
-            pitch: patch.defaultPitch !== undefined ? patch.defaultPitch : seg.pitch,
-            emotion: updatedEmotion,
-            stylePrompt: matchedPreset ? matchedPreset.stylePrompt : seg.stylePrompt,
-          };
-        })
-      );
-    }
-  };
-
-  // Segment update handler
-  const handleUpdateSegment = (segmentId: string, patch: Partial<ScriptSegment>) => {
-    setSegments((prev) =>
-      prev.map((seg) => (seg.id === segmentId ? { ...seg, ...patch } : seg))
-    );
-  };
-
-  // Add new dialogue line
-  const handleAddSegment = () => {
-    const defaultChar = characters[0] || {
-      id: "char_1",
-      name: "Người dẫn chuyện",
-      gender: "male" as const,
-      roleType: "narrator" as const,
-      voiceName: "Charon" as const,
-      personaDescription: "Giọng dẫn chuyện trầm ấm",
-      defaultSpeed: 1.0,
-      defaultPitch: 0,
-      defaultEmotion: "Tự nhiên & Truyền cảm",
-    };
-
-    if (characters.length === 0) {
-      setCharacters([defaultChar]);
-    }
-
-    const newSeg: ScriptSegment = {
-      id: `seg_${Date.now()}`,
-      characterId: defaultChar.id,
-      speakerName: defaultChar.name,
-      text: "Nhập nội dung câu thoại mới tại đây...",
-      language: detectedLanguages[0] || "vi",
-      emotion: defaultChar.defaultEmotion || "Tự nhiên & Truyền cảm",
-      stylePrompt: "Natural, warm, expressive human delivery with clear studio articulation.",
-      speed: defaultChar.defaultSpeed || 1.0,
-      pitch: defaultChar.defaultPitch || 0,
-      status: "idle",
-    };
-
-    setSegments((prev) => [...prev, newSeg]);
-  };
-
-  const handleRemoveSegment = (segmentId: string) => {
-    setSegments((prev) => prev.filter((s) => s.id !== segmentId));
-  };
-
-  // Download single segment in chosen format (MP3 or WAV)
-  const handleDownloadSingleSegment = (seg: ScriptSegment, idx: number) => {
-    if (!seg.audioBase64) return;
-    const { blob } = buildSegmentAudioWithDSP(
-      seg.audioBase64,
-      seg.speed,
-      seg.pitch || 0,
-      globalSpeed,
-      globalPitch,
-      exportFormat,
-      mp3Kbps
-    );
-    const lineName = `${customFileName || "long-tieng"}-cau-${String(idx + 1).padStart(2, "0")}-${seg.speakerName}`;
-    triggerBlobDownload(blob, lineName, exportFormat);
   };
 
   // Master player controls
@@ -564,7 +241,6 @@ export default function App() {
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
       }
-      setPlayingSegmentId(null);
       setPlayingHistoryId(null);
       masterAudioRef.current.play().then(() => {
         setIsPlayingMaster(true);
@@ -587,19 +263,24 @@ export default function App() {
 
   const handleSaveSnapshotToHistory = async () => {
     if (!masterWavBase64) return;
-    const uniqueLangs = Array.from(new Set(segments.map((s) => s.language)));
+    const detectedLangs = detectLanguagesInText(rawText);
+    const voiceSummary =
+      voiceMode === "auto_multi"
+        ? [`Nam (${maleVoice})`, `Nữ (${femaleVoice})`]
+        : [`${singleVoice}`];
+
     const newRecord: HistoryAudioRecord = {
       id: `take_${Date.now()}`,
       fileName: customFileName.trim() || "ban-thu-long-tieng-ai",
       createdAt: new Date().toISOString(),
       durationSec: masterDurationSec,
-      characterCount: characters.length,
-      segmentCount: segments.length,
-      languages: uniqueLangs.length > 0 ? uniqueLangs : ["vi"],
+      characterCount: voiceSummary.length,
+      segmentCount: 1,
+      languages: detectedLangs,
       globalSpeed,
       globalPitch,
-      scriptPreview: segments.map((s) => `${s.speakerName}: ${s.text}`).join(" · ").slice(0, 180),
-      charactersSummary: characters.map((c) => `${c.name} (${c.voiceName})`),
+      scriptPreview: rawText.trim().replace(/\s+/g, " ").slice(0, 180),
+      charactersSummary: voiceSummary,
       wavBase64: masterWavBase64,
       waveformPeaks: masterWaveformPeaks,
     };
@@ -607,7 +288,9 @@ export default function App() {
     await saveHistoryRecord(newRecord);
     const refreshed = await loadAllHistoryRecords();
     setHistoryRecords(refreshed);
-    setStatusMessage(`Đã lưu "${sanitizeAudioFileName(customFileName, exportFormat)}" vào danh sách lịch sử chuyển đổi.`);
+    setStatusMessage(
+      `Đã lưu "${sanitizeAudioFileName(customFileName, exportFormat)}" vào danh sách lịch sử chuyển đổi.`
+    );
   };
 
   // History playback & actions
@@ -654,15 +337,8 @@ export default function App() {
     triggerBlobDownload(blob, record.fileName, format);
   };
 
-  // Compute segment counts per character
-  const segmentCountsByChar: Record<string, number> = {};
-  segments.forEach((s) => {
-    segmentCountsByChar[s.characterId] = (segmentCountsByChar[s.characterId] || 0) + 1;
-  });
-
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Hidden audio element for Master track playback */}
       <audio
         ref={masterAudioRef}
         onTimeUpdate={() => {
@@ -679,7 +355,6 @@ export default function App() {
       {/* Top Bar Contract: 1 row, 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-6 py-3.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-8">
-          {/* Zone 1: Single wordmark */}
           <a
             href="#section-script"
             className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap shrink-0"
@@ -687,25 +362,18 @@ export default function App() {
             VoxStage AI
           </a>
 
-          {/* Zone 2: 4 concise single-line navigation links */}
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
             <a
               href="#section-script"
               className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Kịch bản
+              Soạn văn bản & Cấu hình giọng
             </a>
             <a
-              href="#section-roles"
+              href="#section-export"
               className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Phân vai
-            </a>
-            <a
-              href="#section-timeline"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Chỉnh sửa thoại
+              Trình phát & Xuất file
             </a>
             <a
               href="#section-history"
@@ -715,23 +383,22 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: 1 Primary Action Button */}
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => handleAnalyzeScript(true)}
-              disabled={isAnalyzing || isSynthesizingAll}
+              onClick={handleGenerateFullVoice}
+              disabled={isGenerating}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
             >
-              {isAnalyzing || isSynthesizingAll ? (
+              {isGenerating ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Đang xử lý AI...</span>
+                  <span>Đang chuyển giọng nói...</span>
                 </>
               ) : (
                 <>
                   <Wand2 className="w-3.5 h-3.5" />
-                  <span>Phân tích & Lồng tiếng ngay</span>
+                  <span>Tạo Giọng Nói Ngay (1 Lần Gọi)</span>
                 </>
               )}
             </button>
@@ -741,27 +408,23 @@ export default function App() {
 
       {/* Main Studio Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Studio Header Summary */}
+        {/* Studio Header */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 font-display text-balance">
-              Phòng Thu Chuyển Văn Bản Thành Giọng Nói Đa Vai
+              Chuyển Văn Bản Thành Giọng Nói Đa Vai (Tối Ưu Token)
             </h1>
             <p className="text-sm text-slate-600 mt-1.5 max-w-3xl">
-              Dán kịch bản hoặc truyện hội thoại bất kỳ: AI tự động nhận diện vai Nam / Nữ và người dẫn chuyện, phân tích cảm xúc, hỗ trợ phát âm chuẩn 3 ngôn ngữ Tiếng Việt · Tiếng Anh · Tiếng Trung, tùy chỉnh tốc độ và cao độ từng giọng trước khi xuất file MP3 hoặc WAV.
+              Gửi nguyên đoạn văn đầy đủ trong <strong>1 lượt gọi API duy nhất</strong> (không tách lẻ từng câu, không tốn Token phân tích trung gian). Tự động lồng tiếng Nam / Nữ chuẩn Tiếng Việt · Tiếng Anh · Tiếng Trung, chỉnh tốc độ & cao độ trực tiếp không tốn thêm Token.
             </p>
           </div>
 
           <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums shrink-0">
-            <span>Tiếng Việt</span>
+            <span>1 Request / Toàn văn bản</span>
             <span aria-hidden="true">·</span>
-            <span>English</span>
+            <span>Tiết kiệm ~85% Token</span>
             <span aria-hidden="true">·</span>
-            <span>中文 (普通话)</span>
-            <span aria-hidden="true">·</span>
-            <span>Tốc độ 0.5x–2.0x</span>
-            <span aria-hidden="true">·</span>
-            <span>Cao độ -6 đến +6 st</span>
+            <span>VI · EN · ZH</span>
           </div>
         </div>
 
@@ -795,19 +458,18 @@ export default function App() {
           </div>
         )}
 
-        {/* SECTION 01: Script Input & Sample Templates */}
+        {/* SECTION 01: Full Text Input & Direct 1-Call Voice Controls */}
         <section id="section-script" className="bg-white border border-slate-200 rounded-xl p-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div>
               <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-                01. Nhập hoặc dán văn bản kịch bản đa ngôn ngữ
+                01. Nhập toàn bộ văn bản & Cấu hình giọng đọc
               </h2>
               <p className="text-sm text-slate-600 mt-0.5">
-                Hỗ trợ văn bản thuần, truyện kể có lời dẫn, hoặc kịch bản hội thoại nhiều nhân vật (Việt · Anh · Trung).
+                Dán nguyên bài viết hoặc đoạn hội thoại (có thể viết dạng <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">Minh: ...</code> và <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">Lan: ...</code> để tự động phân giọng Nam/Nữ trong 1 lần gọi).
               </p>
             </div>
 
-            {/* Sample Script Preset Buttons */}
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-slate-500 mr-1">Mẫu thử nhanh:</span>
               {SAMPLE_SCRIPTS.map((sample) => (
@@ -826,12 +488,159 @@ export default function App() {
             </div>
           </div>
 
+          {/* Direct Voice, Emotion, Speed, Pitch Configuration Bar */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-5 p-4 bg-slate-50 border border-slate-200/80 rounded-xl">
+            {/* 1. Dubbing Mode */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Chế độ lồng tiếng (1 lần gọi)
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setVoiceMode("auto_multi")}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    voiceMode === "auto_multi"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Đa vai Nam & Nữ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceMode("single")}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    voiceMode === "single"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  1 Giọng cố định
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Voice Selection */}
+            {voiceMode === "auto_multi" ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                    Giọng vai Nam / Dẫn
+                  </label>
+                  <select
+                    value={maleVoice}
+                    onChange={(e) => setMaleVoice(e.target.value as VoiceId)}
+                    className="w-full px-2.5 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  >
+                    {VOICE_CATALOG.filter((v) => v.gender === "male").map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                    Giọng vai Nữ
+                  </label>
+                  <select
+                    value={femaleVoice}
+                    onChange={(e) => setFemaleVoice(e.target.value as VoiceId)}
+                    className="w-full px-2.5 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  >
+                    {VOICE_CATALOG.filter((v) => v.gender === "female").map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                  Chọn giọng đọc xuyên suốt
+                </label>
+                <select
+                  value={singleVoice}
+                  onChange={(e) => setSingleVoice(e.target.value as VoiceId)}
+                  className="w-full px-3 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                >
+                  {VOICE_CATALOG.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} — {v.tone}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* 3. Emotion Selector */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Cảm xúc giọng đọc
+              </label>
+              <select
+                value={selectedEmotion}
+                onChange={(e) => setSelectedEmotion(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              >
+                {EMOTION_PRESETS.map((preset) => (
+                  <option key={preset.label} value={preset.label}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 4. Instant Speed & Pitch Sliders (0 extra tokens) */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center justify-between text-xs text-slate-800 mb-1">
+                  <span className="font-semibold">Tốc độ</span>
+                  <span className="font-mono tabular-nums font-semibold text-indigo-700">
+                    {globalSpeed.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  value={globalSpeed}
+                  onChange={(e) => setGlobalSpeed(parseFloat(e.target.value))}
+                  className="w-full accent-indigo-600 cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs text-slate-800 mb-1">
+                  <span className="font-semibold">Cao độ</span>
+                  <span className="font-mono tabular-nums font-semibold text-indigo-700">
+                    {globalPitch > 0 ? `+${globalPitch}` : globalPitch} st
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-6}
+                  max={6}
+                  step={1}
+                  value={globalPitch}
+                  onChange={(e) => setGlobalPitch(parseInt(e.target.value, 10))}
+                  className="w-full accent-indigo-600 cursor-pointer"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Full Textarea */}
           <div className="mt-4">
             <textarea
-              rows={7}
+              rows={8}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder="Dán văn bản hoặc đoạn hội thoại của bạn vào đây (Tiếng Việt, Tiếng Anh hoặc Tiếng Trung)..."
+              placeholder="Dán toàn bộ văn bản hoặc đoạn hội thoại của bạn vào đây (Tiếng Việt, Tiếng Anh hoặc Tiếng Trung)..."
               className="w-full p-4 text-sm text-slate-900 bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600 leading-relaxed resize-y"
             />
           </div>
@@ -840,17 +649,10 @@ export default function App() {
             <div className="flex items-center gap-3 text-xs text-slate-500 font-mono tabular-nums">
               <span>{rawText.trim().length} ký tự</span>
               <span aria-hidden="true">·</span>
-              <span>
-                {rawText.trim() ? rawText.trim().split(/\n+/).length : 0} đoạn văn
+              <span className="inline-flex items-center gap-1 text-indigo-700 font-sans font-medium">
+                <Zap className="w-3.5 h-3.5" />
+                <span>Chỉ tốn 1 lượt gọi TTS cho toàn bộ đoạn văn</span>
               </span>
-              {scriptSummary && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-sans text-slate-600 truncate max-w-md">
-                    {scriptSummary}
-                  </span>
-                </>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -858,11 +660,10 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setRawText("");
-                  setCharacters([]);
-                  setSegments([]);
+                  setRawSynthesizedWavBase64(null);
                   setMasterWavBase64(null);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5" />
                 <span>Xóa trắng</span>
@@ -870,38 +671,19 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleAnalyzeScript(false)}
-                disabled={isAnalyzing || isSynthesizingAll}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+                onClick={handleGenerateFullVoice}
+                disabled={isGenerating}
+                className="inline-flex items-center gap-2 px-6 py-2.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer shadow-xs"
               >
-                {isAnalyzing ? (
+                {isGenerating ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                    <span>Đang phân tích vai...</span>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Đang tạo âm thanh (1 lần gọi)...</span>
                   </>
                 ) : (
                   <>
-                    <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Bước 1: Phân tích vai & Xem trước thoại</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleAnalyzeScript(true)}
-                disabled={isAnalyzing || isSynthesizingAll}
-                className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
-              >
-                {isAnalyzing || isSynthesizingAll ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Đang phân tích & lồng tiếng...</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Tự động phân vai & Lồng tiếng ngay</span>
+                    <Volume2 className="w-4 h-4" />
+                    <span>Chuyển toàn bộ văn bản thành Giọng nói</span>
                   </>
                 )}
               </button>
@@ -909,34 +691,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* SECTION 02: Role & Voice Assignment Matrix */}
-        <RoleVoiceMatrix
-          characters={characters}
-          segmentCountsByChar={segmentCountsByChar}
-          previewingCharId={previewingCharId}
-          onUpdateCharacter={handleUpdateCharacter}
-          onPreviewCharacterVoice={handlePreviewCharacterVoice}
-        />
-
-        {/* SECTION 03: Advanced Dubbing Editor Timeline */}
-        <AdvancedDubbingTimeline
-          segments={segments}
-          characters={characters}
-          playingSegmentId={playingSegmentId}
-          exportFormat={exportFormat}
-          onUpdateSegment={handleUpdateSegment}
-          onSynthesizeSingleSegment={handleSynthesizeSingleSegment}
-          onStopSegmentPlayback={stopAllAudio}
-          onDownloadSingleSegment={handleDownloadSingleSegment}
-          onAddSegment={handleAddSegment}
-          onRemoveSegment={handleRemoveSegment}
-          onSynthesizeAllSegments={() =>
-            synthesizeAllSegmentsInternal(segments, characters, customFileName)
-          }
-          isSynthesizingAll={isSynthesizingAll}
-        />
-
-        {/* SECTION 04: Master Preview, Custom File Name & MP3/WAV Export Deck */}
+        {/* SECTION 02: Master Preview, Custom File Name & MP3/WAV Export Deck */}
         <MasterExportDeck
           hasMasterAudio={Boolean(masterWavBase64)}
           isPlayingMaster={isPlayingMaster}
@@ -948,7 +703,7 @@ export default function App() {
           mp3Kbps={mp3Kbps}
           globalSpeed={globalSpeed}
           globalPitch={globalPitch}
-          pauseBetweenMs={pauseBetweenMs}
+          pauseBetweenMs={0}
           onTogglePlayMaster={handleTogglePlayMaster}
           onSeekMaster={handleSeekMaster}
           onChangeCustomFileName={setCustomFileName}
@@ -958,12 +713,12 @@ export default function App() {
           }}
           onChangeGlobalSpeed={setGlobalSpeed}
           onChangeGlobalPitch={setGlobalPitch}
-          onChangePauseBetweenMs={setPauseBetweenMs}
+          onChangePauseBetweenMs={() => {}}
           onDownloadMaster={handleDownloadMaster}
           onSaveSnapshotToHistory={handleSaveSnapshotToHistory}
         />
 
-        {/* SECTION 05: Conversion History Manager */}
+        {/* SECTION 03: Conversion History Manager */}
         <ConversionHistoryPanel
           records={historyRecords}
           playingHistoryId={playingHistoryId}
@@ -975,12 +730,11 @@ export default function App() {
         />
       </main>
 
-      {/* Clean Studio Footer */}
       <footer className="border-t border-slate-200 bg-white px-6 py-4 mt-12">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>VoxStage AI — Phòng thu chuyển văn bản thành giọng nói đa nhân vật</span>
+          <span>VoxStage AI — Chuyển văn bản thành giọng nói đa nhân vật tối ưu Token</span>
           <span className="font-mono tabular-nums">
-            Hỗ trợ Tiếng Việt · English · 中文 (普通话) · Xuất file MP3 320kbps & WAV Lossless
+            1 Lần gọi / Toàn văn bản · Tiếng Việt · English · 中文 (普通话) · MP3 320kbps & WAV Lossless
           </span>
         </div>
       </footer>

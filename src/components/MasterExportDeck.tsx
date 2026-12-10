@@ -62,10 +62,10 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-            04. Trình phát bản thu tổng, đặt tên file & Xuất MP3 / WAV chất lượng cao
+            02. Trình phát bản thu, đặt tên file & Xuất MP3 / WAV chất lượng cao
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            Nghe kiểm tra toàn bộ đoạn hội thoại đã ghép, điều chỉnh tốc độ/cao độ tổng thể theo thời gian thực và tải file về máy với tên tùy chọn.
+            Nghe kiểm tra toàn bộ đoạn văn đã chuyển giọng nói, điều chỉnh tốc độ/cao độ trực tiếp trên trình duyệt (0 tốn Token) và tải file về máy.
           </p>
         </div>
 

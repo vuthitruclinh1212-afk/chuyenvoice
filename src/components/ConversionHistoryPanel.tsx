@@ -70,7 +70,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-            05. Quản lý lịch sử chuyển đổi giọng nói
+            03. Quản lý lịch sử chuyển đổi giọng nói
           </h2>
           <p className="text-sm text-slate-600 mt-1">
             Danh sách các file lồng tiếng đã tạo được lưu tự động trên trình duyệt. Bạn có thể đổi tên file, nghe lại và chọn tải về định dạng MP3 hoặc WAV chất lượng cao.
