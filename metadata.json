@@ -1,0 +1,6 @@
+{
+  "name": "VoxStage AI — Phòng Thu Lồng Tiếng Đa Vai",
+  "description": "Chuyển văn bản thành giọng nói đa nhân vật tự động nhận diện vai nam nữ, cảm xúc và tùy chỉnh tốc độ nói chuẩn 3 ngôn ngữ Việt - Anh - Trung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
