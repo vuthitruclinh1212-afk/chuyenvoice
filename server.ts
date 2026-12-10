@@ -4,7 +4,7 @@ dotenv.config();
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +30,43 @@ const ttsAi = new GoogleGenAI({
 });
 
 const VALID_VOICES = ["Puck", "Charon", "Fenrir", "Kore", "Zephyr"] as const;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatCleanApiError(error: any, fallbackMessage: string): string {
+  const raw = typeof error?.message === "string" ? error.message : "";
+  if (!raw) return fallbackMessage;
+  try {
+    if (raw.trim().startsWith("{")) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.error?.message) {
+        return parsed.error.message;
+      }
+    }
+  } catch {
+    // ignore JSON parse failure
+  }
+  return raw;
+}
 
 function buildLanguageInstruction(lang: string): string {
   switch (lang) {
@@ -89,137 +126,90 @@ async function startServer() {
         return res.status(400).json({ error: "Vui lòng nhập văn bản cần phân tích và chuyển giọng nói." });
       }
 
-      const systemInstruction = `Bạn là đạo diễn âm thanh và chuyên gia phân tích kịch bản lồng tiếng đa ngôn ngữ (Tiếng Việt, Tiếng Anh, Tiếng Trung).
-Nhiệm vụ của bạn là phân tích văn bản người dùng cung cấp và bóc tách thành danh sách các vai diễn (nhân vật / người dẫn chuyện) cùng từng câu thoại theo đúng thứ tự xuất hiện.
+      const prompt = `Bạn là đạo diễn âm thanh và chuyên gia phân tích kịch bản lồng tiếng đa ngôn ngữ (Tiếng Việt, Tiếng Anh, Tiếng Trung).
+Hãy phân tích văn bản người dùng cung cấp và bóc tách thành danh sách các vai diễn (nhân vật / người dẫn chuyện) cùng từng câu thoại theo đúng thứ tự xuất hiện.
 
-QUY TẮC QUAN TRỌNG:
-1. Tự động nhận diện tất cả các vai (nhân vật) trong văn bản:
-   - Nếu văn bản có lời dẫn hoặc đoạn mô tả không thuộc lời thoại trực tiếp của nhân vật, hãy gán cho vai "Người dẫn chuyện" (roleType: "narrator").
-   - Nếu văn bản chỉ có một giọng đọc xuyên suốt (ví dụ bài thuyết minh, tin tức, tản văn), tạo 1 vai phù hợp nhất.
-   - Nếu văn bản có hội thoại nhiều người (dù có ghi tên dạng "Minh: ..." hay dùng dấu gạch đầu dòng, ngoặc kép "— ..."), hãy tự suy luận giới tính ("male" hoặc "female") dựa trên tên gọi, đại từ xưng hô (anh, em, ông, bà, cô, chú, tôi, he, she, 先生, 女士, 他, 她...) và ngữ cảnh.
-2. Phân bổ giọng đọc (voiceName) khác nhau cho các nhân vật để không bị trùng lặp:
-   - Giọng NAM ("male"): Chọn từ ["Charon", "Puck", "Fenrir"]
-     + "Charon": Giọng nam trầm ấm, đĩnh đạc, sâu sắc (hợp vai người dẫn chuyện nam, người trưởng thành, điềm tĩnh).
-     + "Puck": Giọng nam trẻ trung, sáng, linh hoạt, giàu năng lượng (hợp vai nam chính trẻ, đối thoại sôi nổi).
-     + "Fenrir": Giọng nam dày, uy lực, mạnh mẽ, kịch tính (hợp vai nam cá tính mạnh, nghiêm nghị).
-   - Giọng NỮ ("female"): Chọn từ ["Kore", "Zephyr"]
-     + "Kore": Giọng nữ trong trẻo, rõ ràng, sắc nét, truyền cảm (hợp vai nữ chính, dẫn chuyện nữ, thuyết minh).
-     + "Zephyr": Giọng nữ mềm mại, dịu dàng, ấm áp, tự nhiên (hợp vai nữ nhẹ nhàng, tâm sự, đối thoại đời thường).
-3. Gợi ý thông số giọng cho từng vai:
-   - defaultSpeed: Tốc độ nói từ 0.85 đến 1.15 (mặc định 1.0).
-   - defaultPitch: Cao độ từ -3 đến +3 bán âm (semitones), mặc định 0. Ví dụ nhân vật trầm/lớn tuổi có thể -1 hoặc -2; nhân vật trẻ trung/sôi nổi có thể +1.
-   - defaultEmotion: Một trong các nhãn cảm xúc chuẩn: "Tự nhiên & Truyền cảm", "Hào hứng & Vui tươi", "Trầm lắng & Xúc động", "Nghiêm nghị & Quyết đoán", "Ngạc nhiên & Tò mò", "Căng thẳng & Kịch tính", "Dịu dàng & Thì thầm".
-4. Xử lý nội dung câu thoại (segments[].text):
-   - Trường "text" CHỈ CHỨA đúng phần lời sẽ được đọc thành tiếng.
-   - TUYỆT ĐỐI KHÔNG đưa tên người nói ở đầu câu (như "Minh:", "Lan:", "Alex:", "林峰：") hoặc ghi chú kịch bản trong ngoặc (như "(cười lớn)", "[thở dài]", "(giọng run rẩy)") vào trường "text".
-   - Hãy chuyển toàn bộ sắc thái trong ngoặc đó vào trường "emotion" và trường "stylePrompt" (hướng dẫn diễn xuất bằng tiếng Anh chi tiết cho bộ tổng hợp giọng nói).
-5. Nhận diện ngôn ngữ chuẩn xác cho từng câu ("vi" cho Tiếng Việt, "en" cho Tiếng Anh, "zh" cho Tiếng Trung). Nếu trong một đoạn có pha trộn ngôn ngữ, hãy chọn ngôn ngữ chính của câu đó hoặc tách câu tại điểm chuyển ngôn ngữ.`;
+QUY TẮC:
+1. Nhận diện vai diễn (characters):
+   - Lời dẫn hoặc đoạn mô tả không thuộc lời thoại nhân vật -> gán cho vai "Người dẫn chuyện" (roleType: "narrator").
+   - Lời thoại nhân vật -> suy luận giới tính ("male" hoặc "female") dựa trên tên, đại từ xưng hô và ngữ cảnh (roleType: "character").
+   - Phân bổ giọng đọc (voiceName) khác nhau cho các vai:
+     + Giọng NAM ("male"): chọn từ ["Charon", "Puck", "Fenrir"] ("Charon" trầm ấm đĩnh đạc, "Puck" trẻ trung linh hoạt, "Fenrir" dày mạnh mẽ).
+     + Giọng NỮ ("female"): chọn từ ["Kore", "Zephyr"] ("Kore" trong trẻo truyền cảm, "Zephyr" dịu dàng ấm áp).
+   - defaultSpeed: từ 0.85 đến 1.15 (mặc định 1.0).
+   - defaultPitch: từ -3 đến 3 (mặc định 0).
+   - defaultEmotion: chọn 1 trong ["Tự nhiên & Truyền cảm", "Hào hứng & Vui tươi", "Trầm lắng & Xúc động", "Nghiêm nghị & Quyết đoán", "Ngạc nhiên & Tò mò", "Căng thẳng & Kịch tính", "Dịu dàng & Thì thầm"].
+2. Xử lý câu thoại (segments):
+   - Trường "text" CHỈ CHỨA đúng phần lời sẽ được đọc thành tiếng. KHÔNG đưa tên người nói ở đầu câu (như "Minh:", "Lan:") hoặc ghi chú trong ngoặc (như "(trầm ấm)") vào "text".
+   - Chuyển sắc thái trong ngoặc vào "emotion" (tiếng Việt) và "stylePrompt" (tiếng Anh, ví dụ: "Warm, emotional, clear studio articulation").
+   - Trường "language": mã ngôn ngữ của câu ("vi", "en", hoặc "zh").
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: `Hãy phân tích văn bản sau đây thành kịch bản lồng tiếng đa vai:\n\n${text.trim()}`,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              suggestedTitle: {
-                type: Type.STRING,
-                description: "Tên file gợi ý viết liền bằng dấu gạch ngang không dấu, ví dụ: kich-ban-hoi-thoai-minh-lan",
+Trả về DUY NHẤT 1 đối tượng JSON đúng cấu trúc sau:
+{
+  "suggestedTitle": "ten-file-khong-dau",
+  "summary": "Tóm tắt 1 câu bằng tiếng Việt",
+  "detectedLanguages": ["vi"],
+  "characters": [
+    {
+      "id": "char_1",
+      "name": "Tên vai",
+      "gender": "male",
+      "roleType": "narrator",
+      "voiceName": "Charon",
+      "personaDescription": "Mô tả chất giọng",
+      "defaultSpeed": 1.0,
+      "defaultPitch": 0,
+      "defaultEmotion": "Tự nhiên & Truyền cảm"
+    }
+  ],
+  "segments": [
+    {
+      "id": "seg_1",
+      "characterId": "char_1",
+      "speakerName": "Tên vai",
+      "text": "Nội dung câu đọc",
+      "language": "vi",
+      "emotion": "Tự nhiên & Truyền cảm",
+      "stylePrompt": "Warm, clear narrative delivery"
+    }
+  ]
+}
+
+VĂN BẢN CẦN PHÂN TÍCH:
+${text.trim()}`;
+
+      let response: any = null;
+      let lastError: any = null;
+
+      // Retry loop on fast gemini-3.5-flash-lite to handle transient 503 demand spikes
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          response = await withTimeout(
+            ai.models.generateContent({
+              model: "gemini-3.5-flash-lite",
+              contents: prompt,
+              config: {
+                responseMimeType: "application/json",
               },
-              summary: {
-                type: Type.STRING,
-                description: "Tóm tắt ngắn gọn 1 câu về bối cảnh và tông giọng của văn bản bằng tiếng Việt.",
-              },
-              detectedLanguages: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: "Danh sách mã ngôn ngữ xuất hiện trong văn bản: 'vi', 'en', 'zh'.",
-              },
-              characters: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING, description: "Mã định danh vai, ví dụ: char_1, char_2" },
-                    name: { type: Type.STRING, description: "Tên nhân vật hoặc Người dẫn chuyện" },
-                    gender: {
-                      type: Type.STRING,
-                      description: "Giới tính của vai: 'male' hoặc 'female'",
-                    },
-                    roleType: {
-                      type: Type.STRING,
-                      description: "'narrator' (dẫn chuyện) hoặc 'character' (nhân vật đối thoại)",
-                    },
-                    voiceName: {
-                      type: Type.STRING,
-                      description: "Một trong 5 giọng: 'Charon', 'Puck', 'Fenrir' (Nam) hoặc 'Kore', 'Zephyr' (Nữ)",
-                    },
-                    personaDescription: {
-                      type: Type.STRING,
-                      description: "Mô tả ngắn bằng tiếng Việt về chất giọng và tính cách nhân vật",
-                    },
-                    defaultSpeed: {
-                      type: Type.NUMBER,
-                      description: "Tốc độ nói mặc định gợi ý cho nhân vật này (từ 0.85 đến 1.15, mặc định 1.0)",
-                    },
-                    defaultPitch: {
-                      type: Type.NUMBER,
-                      description: "Cao độ gợi ý cho nhân vật (-3 đến +3 semitones, mặc định 0)",
-                    },
-                    defaultEmotion: {
-                      type: Type.STRING,
-                      description: "Cảm xúc chủ đạo của nhân vật",
-                    },
-                  },
-                  required: [
-                    "id",
-                    "name",
-                    "gender",
-                    "roleType",
-                    "voiceName",
-                    "personaDescription",
-                    "defaultSpeed",
-                    "defaultPitch",
-                    "defaultEmotion",
-                  ],
-                },
-              },
-              segments: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING, description: "Mã câu thoại: seg_1, seg_2..." },
-                    characterId: { type: Type.STRING, description: "Khớp với id trong danh sách characters" },
-                    speakerName: { type: Type.STRING, description: "Tên nhân vật nói câu này" },
-                    text: {
-                      type: Type.STRING,
-                      description: "Nội dung lời thoại thuần túy sẽ được đọc lên (đã bỏ tiền tố tên nhân vật và ghi chú trong ngoặc)",
-                    },
-                    language: {
-                      type: Type.STRING,
-                      description: "Ngôn ngữ của câu thoại: 'vi', 'en', hoặc 'zh'",
-                    },
-                    emotion: {
-                      type: Type.STRING,
-                      description: "Nhãn cảm xúc bằng tiếng Việt (ví dụ: Tự nhiên & Truyền cảm, Hào hứng & Vui tươi...)",
-                    },
-                    stylePrompt: {
-                      type: Type.STRING,
-                      description: "Hướng dẫn diễn xuất bằng tiếng Anh cho AI TTS (ví dụ: Warm, emotional, clear articulation with gentle expression)",
-                    },
-                  },
-                  required: ["id", "characterId", "speakerName", "text", "language", "emotion", "stylePrompt"],
-                },
-              },
-            },
-            required: ["suggestedTitle", "summary", "detectedLanguages", "characters", "segments"],
-          },
-        },
-      });
+            }),
+            14000,
+            "Timeout on attempt " + attempt
+          );
+          if (response?.text) {
+            break;
+          }
+        } catch (err: any) {
+          lastError = err;
+          console.warn(`analyze-script attempt ${attempt} failed:`, err?.status || err?.message);
+          if (attempt < 3) {
+            await sleep(700 * attempt);
+          }
+        }
+      }
+
+      if (!response?.text) {
+        throw lastError || new Error("Máy chủ AI đang bận. Vui lòng thử lại sau vài giây.");
+      }
 
       const rawJson = (response.text ?? "{}").trim();
       const parsed = JSON.parse(rawJson);
@@ -234,8 +224,12 @@ QUY TẮC QUAN TRỌNG:
           const speed = typeof char.defaultSpeed === "number" ? Math.min(1.5, Math.max(0.75, char.defaultSpeed)) : 1.0;
           const pitch = typeof char.defaultPitch === "number" ? Math.min(6, Math.max(-6, Math.round(char.defaultPitch))) : 0;
           return {
-            ...char,
+            id: char.id || `char_${idx + 1}`,
+            name: char.name || `Vai ${idx + 1}`,
+            gender: isFemale ? "female" : "male",
+            roleType: char.roleType === "narrator" ? "narrator" : "character",
             voiceName: voice,
+            personaDescription: char.personaDescription || "Giọng đọc phòng thu rõ ràng, truyền cảm",
             defaultSpeed: Number(speed.toFixed(2)),
             defaultPitch: pitch,
             defaultEmotion: char.defaultEmotion || "Tự nhiên & Truyền cảm",
@@ -246,9 +240,11 @@ QUY TẮC QUAN TRỌNG:
       return res.json(parsed);
     } catch (error: any) {
       console.error("Error analyzing script:", error);
-      const status = error?.status || 500;
-      const message =
-        error?.message || "Không thể phân tích văn bản lúc này. Vui lòng kiểm tra lại kết nối hoặc cấu hình API Key.";
+      const status = typeof error?.status === "number" ? error.status : 500;
+      const message = formatCleanApiError(
+        error,
+        "Không thể phân tích văn bản lúc này. Vui lòng thử lại sau giây lát."
+      );
       return res.status(status).json({ error: message });
     }
   });
@@ -273,63 +269,56 @@ QUY TẮC QUAN TRỌNG:
 
       const combinedStyle = `${langDirective} ${emotionDirective} ${pitchDirective} ${speedDirective}`;
 
-      let response;
-      try {
-        response = await ttsAi.models.generateContent({
-          model: "gemini-3.8-flash-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
+      const ttsModels = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-lite-tts"];
+      let base64Audio: string | undefined;
+      let lastErr: any = null;
+
+      for (let i = 0; i < ttsModels.length; i++) {
+        const modelName = ttsModels[i];
+        try {
+          const response = await withTimeout(
+            ttsAi.models.generateContent({
+              model: modelName,
+              contents: [
                 {
-                  text: text.trim(),
-                  speechMetadata: {
-                    style: combinedStyle,
-                  },
+                  role: "user",
+                  parts: [
+                    {
+                      text: text.trim(),
+                      speechMetadata: {
+                        style: combinedStyle,
+                      },
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: selectedVoice },
-              },
-            },
-          },
-        });
-      } catch (primaryErr: any) {
-        console.warn("gemini-3.8-flash-tts fallback to gemini-3.8-flash-lite-tts:", primaryErr?.message);
-        response = await ttsAi.models.generateContent({
-          model: "gemini-3.8-flash-lite-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: text.trim(),
-                  speechMetadata: {
-                    style: combinedStyle,
+              config: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: selectedVoice },
                   },
                 },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: selectedVoice },
               },
-            },
-          },
-        });
+            }),
+            20000,
+            `Timeout on ${modelName}`
+          );
+          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) {
+            break;
+          }
+        } catch (err: any) {
+          lastErr = err;
+          console.warn(`TTS attempt ${i + 1} (${modelName}) error:`, err?.status || err?.message);
+          if (i < ttsModels.length - 1) {
+            await sleep(500);
+          }
+        }
       }
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (!base64Audio) {
-        return res.status(502).json({ error: "Mô hình chưa trả về dữ liệu âm thanh cho câu thoại này." });
+        throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh cho câu thoại này.");
       }
 
       return res.json({
@@ -339,9 +328,11 @@ QUY TẮC QUAN TRỌNG:
       });
     } catch (error: any) {
       console.error("Error synthesizing speech:", error);
-      const status = error?.status || 500;
-      const message =
-        error?.message || "Lỗi khi tạo giọng nói. Vui lòng thử lại hoặc kiểm tra API Key trong phần Settings > Secrets.";
+      const status = typeof error?.status === "number" ? error.status : 500;
+      const message = formatCleanApiError(
+        error,
+        "Lỗi khi tạo giọng nói. Vui lòng thử lại hoặc kiểm tra API Key trong phần Settings > Secrets."
+      );
       return res.status(status).json({ error: message });
     }
   });

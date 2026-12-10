@@ -135,6 +135,32 @@ export default function App() {
     setPlayingHistoryId(null);
   };
 
+  const safePostJson = async <T = any>(url: string, payload: unknown): Promise<T> => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const rawBody = await response.text();
+    let parsed: any = null;
+    try {
+      parsed = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      throw new Error(
+        response.ok
+          ? "Phản hồi từ máy chủ không đúng định dạng JSON. Vui lòng thử lại."
+          : `Máy chủ đang bận hoặc kết nối bị gián đoạn (HTTP ${response.status}). Vui lòng bấm thử lại.`
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(parsed?.error || `Yêu cầu thất bại (HTTP ${response.status}). Vui lòng thử lại.`);
+    }
+
+    return parsed as T;
+  };
+
   // Analyze Script via /api/analyze-script
   const handleAnalyzeScript = async (autoSynthesizeAfter = false) => {
     if (!rawText.trim()) {
@@ -148,18 +174,9 @@ export default function App() {
     setStatusMessage("AI đang phân tích kịch bản, nhận diện các vai Nam/Nữ, cảm xúc và ngôn ngữ...");
 
     try {
-      const response = await fetch("/api/analyze-script", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: rawText }),
+      const result = await safePostJson<AnalyzedScriptResult>("/api/analyze-script", {
+        text: rawText,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Không thể phân tích kịch bản.");
-      }
-
-      const result = data as AnalyzedScriptResult;
       const charMap = new Map<string, ScriptCharacter>();
       result.characters.forEach((c) => charMap.set(c.id, c));
 
@@ -214,24 +231,15 @@ export default function App() {
     );
 
     try {
-      const response = await fetch("/api/synthesize-segment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: targetSeg.text,
-          voiceName,
-          stylePrompt: targetSeg.stylePrompt,
-          emotion: targetSeg.emotion,
-          language: targetSeg.language,
-          speed: targetSeg.speed * globalSpeed,
-          pitch: (targetSeg.pitch || 0) + globalPitch,
-        }),
+      const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
+        text: targetSeg.text,
+        voiceName,
+        stylePrompt: targetSeg.stylePrompt,
+        emotion: targetSeg.emotion,
+        language: targetSeg.language,
+        speed: targetSeg.speed * globalSpeed,
+        pitch: (targetSeg.pitch || 0) + globalPitch,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Không thể tạo giọng nói cho câu thoại này.");
-      }
 
       const decoded = decodeWavBase64ToPcm(data.audioBase64);
 
@@ -308,24 +316,15 @@ export default function App() {
     const emotionPreset = EMOTION_PRESETS.find((p) => p.label === char.defaultEmotion);
 
     try {
-      const response = await fetch("/api/synthesize-segment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: sampleText,
-          voiceName: char.voiceName,
-          stylePrompt: emotionPreset?.stylePrompt || char.personaDescription,
-          emotion: char.defaultEmotion,
-          language: sampleLang,
-          speed: char.defaultSpeed,
-          pitch: char.defaultPitch,
-        }),
+      const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
+        text: sampleText,
+        voiceName: char.voiceName,
+        stylePrompt: emotionPreset?.stylePrompt || char.personaDescription,
+        emotion: char.defaultEmotion,
+        language: sampleLang,
+        speed: char.defaultSpeed,
+        pitch: char.defaultPitch,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Không thể tạo mẫu thử giọng.");
-      }
 
       const { blob } = buildSegmentAudioWithDSP(
         data.audioBase64,
@@ -375,24 +374,15 @@ export default function App() {
           prev.map((item) => (item.id === seg.id ? { ...item, status: "synthesizing" } : item))
         );
 
-        const response = await fetch("/api/synthesize-segment", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text: seg.text,
-            voiceName,
-            stylePrompt: seg.stylePrompt,
-            emotion: seg.emotion,
-            language: seg.language,
-            speed: seg.speed * globalSpeed,
-            pitch: (seg.pitch || 0) + globalPitch,
-          }),
+        const data = await safePostJson<{ audioBase64: string }>("/api/synthesize-segment", {
+          text: seg.text,
+          voiceName,
+          stylePrompt: seg.stylePrompt,
+          emotion: seg.emotion,
+          language: seg.language,
+          speed: seg.speed * globalSpeed,
+          pitch: (seg.pitch || 0) + globalPitch,
         });
-
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.error || `Lỗi khi tạo câu thoại số ${i + 1}`);
-        }
 
         const decoded = decodeWavBase64ToPcm(data.audioBase64);
         updatedList[i] = {
