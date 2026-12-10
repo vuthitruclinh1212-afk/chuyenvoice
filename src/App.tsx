@@ -222,6 +222,14 @@ export default function App() {
 
     const char = characters.find((c) => c.id === targetSeg.characterId) || characters[0];
     const voiceName = char ? char.voiceName : "Kore";
+    const currentFp = `${voiceName}|${targetSeg.language}|${targetSeg.emotion}|${targetSeg.text.trim()}`;
+
+    // If audio is already generated with the exact same voice, language, emotion, and text,
+    // play immediately with real-time client-side speed & pitch DSP without burning API quota
+    if (autoPlay && targetSeg.audioBase64 && targetSeg.synthFingerprint === currentFp) {
+      playSegmentAudioWithCurrentDSP(targetSeg.audioBase64, targetSeg.speed, targetSeg.pitch || 0, segmentId);
+      return;
+    }
 
     stopAllAudio();
     setErrorMessage(null);
@@ -249,6 +257,7 @@ export default function App() {
             ? {
                 ...s,
                 audioBase64: data.audioBase64,
+                synthFingerprint: currentFp,
                 durationSec: decoded.durationSec,
                 status: "ready",
               }
@@ -307,7 +316,6 @@ export default function App() {
     setPreviewingCharId(char.id);
     setErrorMessage(null);
 
-    // Use the character's first line in the script if available, otherwise a multilingual greeting
     const firstCharSeg = segments.find((s) => s.characterId === char.id);
     const sampleText = firstCharSeg
       ? firstCharSeg.text
@@ -363,6 +371,13 @@ export default function App() {
         const seg = updatedList[i];
         const char = targetChars.find((c) => c.id === seg.characterId) || targetChars[0];
         const voiceName = char ? char.voiceName : "Kore";
+        const expectedFp = `${voiceName}|${seg.language}|${seg.emotion}|${seg.text.trim()}`;
+
+        // Skip API call if this segment was already synthesized with the same voice/language/emotion/text
+        if (seg.audioBase64 && seg.synthFingerprint === expectedFp) {
+          updatedList[i] = { ...seg, status: "ready", errorMessage: undefined };
+          continue;
+        }
 
         setStatusMessage(
           `Đang tổng hợp giọng nói câu ${i + 1}/${updatedList.length} (${char?.name || seg.speakerName} · ${
@@ -388,6 +403,7 @@ export default function App() {
         updatedList[i] = {
           ...seg,
           audioBase64: data.audioBase64,
+          synthFingerprint: expectedFp,
           durationSec: decoded.durationSec,
           status: "ready",
           errorMessage: undefined,

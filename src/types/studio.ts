@@ -37,6 +37,7 @@ export interface ScriptSegment {
   speed: number; // 0.5x to 2.0x
   pitch: number; // -6 to +6 semitones
   audioBase64?: string;
+  synthFingerprint?: string;
   durationSec?: number;
   status?: "idle" | "synthesizing" | "ready" | "error";
   errorMessage?: string;

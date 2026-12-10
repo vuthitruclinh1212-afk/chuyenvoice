@@ -31,6 +31,47 @@ const ttsAi = new GoogleGenAI({
 
 const VALID_VOICES = ["Puck", "Charon", "Fenrir", "Kore", "Zephyr"] as const;
 
+// In-memory LRU cache for synthesized TTS segments to prevent redundant API calls and 429 rate limits
+const TTS_CACHE_MAX = 120;
+const ttsAudioCache = new Map<string, { audioBase64: string; appliedStyle: string }>();
+
+function getCachedTts(key: string) {
+  const hit = ttsAudioCache.get(key);
+  if (hit) {
+    // Refresh LRU order
+    ttsAudioCache.delete(key);
+    ttsAudioCache.set(key, hit);
+  }
+  return hit;
+}
+
+function setCachedTts(key: string, value: { audioBase64: string; appliedStyle: string }) {
+  if (ttsAudioCache.size >= TTS_CACHE_MAX) {
+    const oldestKey = ttsAudioCache.keys().next().value;
+    if (oldestKey) ttsAudioCache.delete(oldestKey);
+  }
+  ttsAudioCache.set(key, value);
+}
+
+// Paced request queue so concurrent or rapid-fire TTS requests never exceed per-second burst limits
+let lastTtsCallTimestamp = 0;
+let ttsQueuePromise: Promise<any> = Promise.resolve();
+const MIN_TTS_INTERVAL_MS = 1100;
+
+function enqueuePacedTts<T>(task: () => Promise<T>): Promise<T> {
+  const next = ttsQueuePromise.then(async () => {
+    const now = Date.now();
+    const elapsed = now - lastTtsCallTimestamp;
+    if (elapsed < MIN_TTS_INTERVAL_MS) {
+      await sleep(MIN_TTS_INTERVAL_MS - elapsed);
+    }
+    lastTtsCallTimestamp = Date.now();
+    return task();
+  });
+  ttsQueuePromise = next.catch(() => {});
+  return next;
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -52,20 +93,46 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function formatCleanApiError(error: any, fallbackMessage: string): string {
+function formatCleanApiError(error: any, fallbackMessage: string): { status: number; message: string } {
+  const status = typeof error?.status === "number" ? error.status : 500;
   const raw = typeof error?.message === "string" ? error.message : "";
-  if (!raw) return fallbackMessage;
+
+  if (status === 429 || raw.includes("429") || raw.includes("RESOURCE_EXHAUSTED")) {
+    return {
+      status: 429,
+      message:
+        "Đã đạt giới hạn tần suất gọi API miễn phí (429 Resource Exhausted). Vui lòng đợi khoảng 15–30 giây rồi bấm thử lại, hoặc chọn API Key có bật thanh toán (Paid Tier) trong mục Settings > Secrets để tăng hạn mức tạo giọng nói.",
+    };
+  }
+
+  if (status === 403 || raw.includes("PERMISSION_DENIED") || raw.includes("API_KEY_INVALID")) {
+    return {
+      status: status === 403 ? 403 : 400,
+      message:
+        "API Key không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại API Key trong bảng Settings > Secrets.",
+    };
+  }
+
+  if (status === 503 || raw.includes("503") || raw.includes("UNAVAILABLE")) {
+    return {
+      status: 503,
+      message:
+        "Máy chủ giọng nói AI đang có lượng truy cập cao đột biến (503). Vui lòng đợi vài giây rồi bấm thử lại.",
+    };
+  }
+
+  if (!raw) return { status, message: fallbackMessage };
   try {
     if (raw.trim().startsWith("{")) {
       const parsed = JSON.parse(raw);
       if (parsed?.error?.message) {
-        return parsed.error.message;
+        return { status, message: parsed.error.message };
       }
     }
   } catch {
     // ignore JSON parse failure
   }
-  return raw;
+  return { status, message: raw };
 }
 
 function buildLanguageInstruction(lang: string): string {
@@ -181,28 +248,27 @@ ${text.trim()}`;
       let response: any = null;
       let lastError: any = null;
 
-      // Retry loop on fast gemini-3.5-flash-lite to handle transient 503 demand spikes
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      const analysisModels = ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-4-hydrogen"];
+      for (let attempt = 0; attempt < analysisModels.length; attempt++) {
         try {
           response = await withTimeout(
             ai.models.generateContent({
-              model: "gemini-3.5-flash-lite",
+              model: analysisModels[attempt],
               contents: prompt,
               config: {
                 responseMimeType: "application/json",
               },
             }),
-            14000,
-            "Timeout on attempt " + attempt
+            15000,
+            "Timeout on script analysis"
           );
           if (response?.text) {
             break;
           }
         } catch (err: any) {
           lastError = err;
-          console.warn(`analyze-script attempt ${attempt} failed:`, err?.status || err?.message);
-          if (attempt < 3) {
-            await sleep(700 * attempt);
+          if (attempt < analysisModels.length - 1) {
+            await sleep(1200 * (attempt + 1));
           }
         }
       }
@@ -239,17 +305,15 @@ ${text.trim()}`;
 
       return res.json(parsed);
     } catch (error: any) {
-      console.error("Error analyzing script:", error);
-      const status = typeof error?.status === "number" ? error.status : 500;
-      const message = formatCleanApiError(
+      const formatted = formatCleanApiError(
         error,
         "Không thể phân tích văn bản lúc này. Vui lòng thử lại sau giây lát."
       );
-      return res.status(status).json({ error: message });
+      return res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
-  // 2. Synthesize single segment audio with expressive voice, emotion, language phonetics, pitch register, and speed style
+  // 2. Synthesize single segment audio with caching, paced queue, and multi-model exponential backoff
   app.post("/api/synthesize-segment", async (req, res) => {
     try {
       const { text, voiceName, stylePrompt, emotion, language = "vi", speed = 1.0, pitch = 0 } = req.body;
@@ -269,51 +333,75 @@ ${text.trim()}`;
 
       const combinedStyle = `${langDirective} ${emotionDirective} ${pitchDirective} ${speedDirective}`;
 
-      const ttsModels = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-lite-tts"];
+      // Check server-side LRU cache first (keyed by voice, language, emotion, and text)
+      const cacheKey = `${selectedVoice}|${language}|${emotionDirective}|${text.trim()}`;
+      const cached = getCachedTts(cacheKey);
+      if (cached) {
+        return res.json({
+          audioBase64: cached.audioBase64,
+          mimeType: "audio/wav",
+          appliedStyle: cached.appliedStyle,
+          cached: true,
+        });
+      }
+
+      // Alternate between high-throughput gemini-3.8-flash-lite-tts and flagship gemini-3.8-flash-tts
+      // so separate model RPM buckets are used and exponential backoff recovers from 429/503 spikes
+      const ttsModelPlan = [
+        { model: "gemini-3.8-flash-lite-tts", backoffMs: 0 },
+        { model: "gemini-3.8-flash-tts", backoffMs: 1800 },
+        { model: "gemini-3.8-flash-lite-tts", backoffMs: 3500 },
+        { model: "gemini-3.8-flash-tts", backoffMs: 6000 },
+      ];
+
       let base64Audio: string | undefined;
       let lastErr: any = null;
 
-      for (let i = 0; i < ttsModels.length; i++) {
-        const modelName = ttsModels[i];
+      for (let i = 0; i < ttsModelPlan.length; i++) {
+        const { model: modelName, backoffMs } = ttsModelPlan[i];
+        if (backoffMs > 0) {
+          await sleep(backoffMs);
+        }
+
         try {
-          const response = await withTimeout(
-            ttsAi.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      text: text.trim(),
-                      speechMetadata: {
-                        style: combinedStyle,
+          const response = await enqueuePacedTts(() =>
+            withTimeout(
+              ttsAi.models.generateContent({
+                model: modelName,
+                contents: [
+                  {
+                    role: "user",
+                    parts: [
+                      {
+                        text: text.trim(),
+                        speechMetadata: {
+                          style: combinedStyle,
+                        },
                       },
+                    ],
+                  },
+                ],
+                config: {
+                  responseModalities: ["AUDIO"],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName: selectedVoice },
                     },
-                  ],
-                },
-              ],
-              config: {
-                responseModalities: ["AUDIO"],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: selectedVoice },
                   },
                 },
-              },
-            }),
-            20000,
-            `Timeout on ${modelName}`
+              }),
+              22000,
+              `Timeout on ${modelName}`
+            )
           );
+
           base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
           if (base64Audio) {
             break;
           }
         } catch (err: any) {
           lastErr = err;
-          console.warn(`TTS attempt ${i + 1} (${modelName}) error:`, err?.status || err?.message);
-          if (i < ttsModels.length - 1) {
-            await sleep(500);
-          }
+          // Do not fail immediately on 429/503; continue to next model & backoff slot
         }
       }
 
@@ -321,19 +409,19 @@ ${text.trim()}`;
         throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh cho câu thoại này.");
       }
 
+      setCachedTts(cacheKey, { audioBase64: base64Audio, appliedStyle: combinedStyle });
+
       return res.json({
         audioBase64: base64Audio,
         mimeType: "audio/wav",
         appliedStyle: combinedStyle,
       });
     } catch (error: any) {
-      console.error("Error synthesizing speech:", error);
-      const status = typeof error?.status === "number" ? error.status : 500;
-      const message = formatCleanApiError(
+      const formatted = formatCleanApiError(
         error,
         "Lỗi khi tạo giọng nói. Vui lòng thử lại hoặc kiểm tra API Key trong phần Settings > Secrets."
       );
-      return res.status(status).json({ error: message });
+      return res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
