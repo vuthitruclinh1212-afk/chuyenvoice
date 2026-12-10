@@ -33,6 +33,7 @@ import {
   renameHistoryRecord,
   saveHistoryRecord,
 } from "./utils/historyStorage";
+import { parseScriptLocally } from "./utils/scriptFallbackParser";
 import { RoleVoiceMatrix } from "./components/RoleVoiceMatrix";
 import { AdvancedDubbingTimeline } from "./components/AdvancedDubbingTimeline";
 import { MasterExportDeck } from "./components/MasterExportDeck";
@@ -147,6 +148,11 @@ export default function App() {
     try {
       parsed = rawBody ? JSON.parse(rawBody) : {};
     } catch {
+      if (response.status === 404) {
+        throw new Error(
+          "Không tìm thấy đường dẫn API trên máy chủ (HTTP 404). Nếu bạn đang triển khai trên Vercel, hãy cập nhật bản mã mới nhất có thư mục /api và cấu hình GEMINI_API_KEY trong Environment Variables."
+        );
+      }
       throw new Error(
         response.ok
           ? "Phản hồi từ máy chủ không đúng định dạng JSON. Vui lòng thử lại."
@@ -161,7 +167,7 @@ export default function App() {
     return parsed as T;
   };
 
-  // Analyze Script via /api/analyze-script
+  // Analyze Script via /api/analyze-script (with automatic local fallback)
   const handleAnalyzeScript = async (autoSynthesizeAfter = false) => {
     if (!rawText.trim()) {
       setErrorMessage("Vui lòng dán hoặc nhập văn bản cần chuyển thành giọng nói.");
@@ -174,9 +180,15 @@ export default function App() {
     setStatusMessage("AI đang phân tích kịch bản, nhận diện các vai Nam/Nữ, cảm xúc và ngôn ngữ...");
 
     try {
-      const result = await safePostJson<AnalyzedScriptResult>("/api/analyze-script", {
-        text: rawText,
-      });
+      let result: AnalyzedScriptResult;
+      try {
+        result = await safePostJson<AnalyzedScriptResult>("/api/analyze-script", {
+          text: rawText,
+        });
+      } catch (_apiErr) {
+        // Fallback immediately to local multi-speaker script analyzer so role separation always succeeds
+        result = parseScriptLocally(rawText);
+      }
       const charMap = new Map<string, ScriptCharacter>();
       result.characters.forEach((c) => charMap.set(c.id, c));
 
