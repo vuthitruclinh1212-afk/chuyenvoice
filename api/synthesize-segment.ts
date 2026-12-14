@@ -1,11 +1,54 @@
 import { GoogleGenAI } from "@google/genai";
-import {
-  parseScriptUnified,
-  VALID_VOICES,
-  type ParsedTurn,
-  type SynthesisBatchPiece,
-} from "../src/shared/scriptParser";
-import type { ShadowingMuteMode, SubtitleCue, VoiceId, VoiceSynthesisMode } from "../src/types/studio";
+
+/**
+ * Self-contained Vercel ESM & Express API handler for Gemini 3.8 TTS.
+ * NOTE: Intentionally uses ZERO relative runtime imports outside `/api` so Vercel's
+ * Node ESM Serverless Runtime (`"type": "module"`) NEVER fails with ERR_MODULE_NOT_FOUND.
+ */
+
+const VALID_VOICES = ["Charon", "Puck", "Fenrir", "Kore", "Zephyr"] as const;
+type VoiceId = (typeof VALID_VOICES)[number];
+type VoiceSynthesisMode = "auto_multi" | "single";
+
+interface ParsedTurnPayload {
+  id?: string;
+  characterKey?: string;
+  speakerName?: string;
+  gender?: "male" | "female";
+  voiceName?: VoiceId;
+  cleanText: string;
+  emotionHint?: string;
+  isTitle?: boolean;
+  isNarrator?: boolean;
+}
+
+interface SpeechBatchPayload {
+  type: "speech";
+  turns: ParsedTurnPayload[];
+  distinctVoices?: VoiceId[];
+  primaryVoice?: VoiceId;
+  secondaryVoice?: VoiceId;
+}
+
+interface SilenceBatchPayload {
+  type: "silence";
+  seconds: number;
+  mutedTurn?: ParsedTurnPayload;
+}
+
+type BatchPiecePayload = SpeechBatchPayload | SilenceBatchPayload;
+
+interface SubtitleCuePayload {
+  index: number;
+  speakerName: string;
+  characterKey: string;
+  gender: "male" | "female";
+  text: string;
+  startSec: number;
+  endSec: number;
+  isTitle?: boolean;
+  muted?: boolean;
+}
 
 /**
  * Case-insensitive lookup for the Gemini API key in process.env.
@@ -44,17 +87,17 @@ function resolveGeminiApiKey(): string | undefined {
 
 /**
  * Byte-budgeted binary Buffer LRU cache (max 24 MB total RAM, avoids Serverless OOM
- * and saves ~33% memory compared to storing Base64 strings).
+ * and saves ~33% memory compared to Base64 strings).
  */
 interface CachedTtsEntry {
   wavBuffer: Buffer;
   sampleRate: number;
   durationSec: number;
-  cues: SubtitleCue[];
+  cues: SubtitleCuePayload[];
   byteSize: number;
 }
 
-const MAX_CACHE_BYTES = 24 * 1024 * 1024; // 24 MB ceiling
+const MAX_CACHE_BYTES = 24 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 60;
 const ttsAudioCache = new Map<string, CachedTtsEntry>();
 let currentCacheBytes = 0;
@@ -69,7 +112,7 @@ function getCachedTts(key: string): CachedTtsEntry | undefined {
 }
 
 function setCachedTts(key: string, entry: CachedTtsEntry) {
-  if (entry.byteSize > MAX_CACHE_BYTES / 2) return; // Don't cache single giant files
+  if (entry.byteSize > MAX_CACHE_BYTES / 2) return;
 
   const existing = ttsAudioCache.get(key);
   if (existing) {
@@ -90,6 +133,10 @@ function setCachedTts(key: string, entry: CachedTtsEntry) {
 
   ttsAudioCache.set(key, entry);
   currentCacheBytes += entry.byteSize;
+}
+
+function isValidVoice(v: unknown): v is VoiceId {
+  return typeof v === "string" && (VALID_VOICES as readonly string[]).includes(v);
 }
 
 /**
@@ -127,9 +174,6 @@ function extractPcmFromWavBase64(base64Wav: string): { pcm: Buffer; sampleRate: 
   };
 }
 
-/**
- * Wraps concatenated 16-bit mono PCM buffers into a standard RIFF WAV Buffer.
- */
 function wrapPcmBuffersToWavBuffer(pcmBuffers: Buffer[], sampleRate = 24000): Buffer {
   const totalDataBytes = pcmBuffers.reduce((sum, b) => sum + b.length, 0);
   const header = Buffer.alloc(44);
@@ -161,9 +205,7 @@ function sleep(ms: number): Promise<void> {
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(timeoutMessage));
-    }, ms);
+    const timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
     promise
       .then((val) => {
         clearTimeout(timer);
@@ -178,7 +220,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string)
 
 function formatCleanTtsError(error: any): { status: number; message: string } {
   const rawStatus = typeof error?.status === "number" ? error.status : 500;
-  const raw = typeof error?.message === "string" ? error.message : "";
+  const raw =
+    typeof error?.message === "string"
+      ? error.message
+      : typeof error === "string"
+      ? error
+      : "";
 
   if (rawStatus === 429 || raw.includes("429") || raw.includes("RESOURCE_EXHAUSTED")) {
     return {
@@ -244,23 +291,131 @@ function extractAllAudioPcmFromResponse(response: any): { pcm: Buffer; sampleRat
   };
 }
 
-function buildCompactTurnStyle(turn: ParsedTurn, baseStyle: string): string {
+function buildCompactTurnStyle(turn: ParsedTurnPayload, baseStyle: string): string {
   const parts: string[] = [];
   if (turn.isTitle) parts.push("Clear title announcement");
-  if (turn.emotionHint) parts.push(turn.emotionHint.slice(0, 24));
+  if (turn.emotionHint) parts.push(String(turn.emotionHint).slice(0, 24));
   if (baseStyle) parts.push(baseStyle);
   return parts.join(", ").slice(0, 56) || "Natural expressive";
 }
 
 /**
- * Synthesizes ONE speech batch (1 single API call!) supporting:
- * - Any 2 distinct voices in multi-speaker mode (Male+Female, Male+Male, or Female+Female!)
- * - Pure text without reading speaker labels aloud
- * - Automatic model fallback between gemini-3.8-flash-tts and gemini-3.8-flash-lite-tts
+ * Lightweight fallback parser ONLY for direct raw-text requests (e.g. VoiceVault audition or curl tests).
+ * Primary studio requests pass pre-parsed `batchPiece` from the unified client parser (`src/shared/scriptParser.ts`).
  */
+function parseDirectTextFallback(
+  rawText: string,
+  opts: {
+    mode: VoiceSynthesisMode;
+    maleVoice: VoiceId;
+    femaleVoice: VoiceId;
+    singleVoice: VoiceId;
+    defaultNarratorGender: "male" | "female";
+  }
+): BatchPiecePayload[] {
+  const silenceRegex =
+    /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
+  const speakerRegex =
+    /^\[?([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,26}?)\]?(?:\s*[(\[（]([^)\]）]{1,60})[)\]）])?\s*[:：]\s*(.+)$/;
+  const femaleHints = /\b(nữ|nu|female|lan|mai|linh|hương|ngọc|thảo|hà|elena|sarah|emma|anna|alice|苏晴|小雨|女)\b/i;
+
+  const pieces: BatchPiecePayload[] = [];
+  const speakerVoiceMap = new Map<string, VoiceId>();
+  let maleIdx = 0;
+  let femaleIdx = 0;
+  const malePool: VoiceId[] = [opts.maleVoice, "Puck", "Fenrir", "Charon"];
+  const femalePool: VoiceId[] = [opts.femaleVoice, "Zephyr", "Kore"];
+
+  const pushChunk = (chunkText: string) => {
+    const lines = chunkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    const turns: ParsedTurnPayload[] = [];
+    const distinctVoices: VoiceId[] = [];
+
+    for (const line of lines) {
+      let speakerName = "Người dẫn chuyện";
+      let characterKey = "narrator";
+      let gender: "male" | "female" = opts.defaultNarratorGender;
+      let cleanText = line;
+      let emotionHint = "";
+      let isTitle = false;
+
+      const titleMatch = line.match(/^\[(?:tựa đề|tua de|title)\]\s*(.+)$/i);
+      if (titleMatch) {
+        isTitle = true;
+        speakerName = "Tựa đề";
+        characterKey = "title";
+        cleanText = titleMatch[1].trim();
+      } else {
+        const sp = line.match(speakerRegex);
+        if (sp && !/^(lưu ý|ghi chú|chú ý|ví dụ|note|warning|tip|注意|提示)$/i.test(sp[1].trim())) {
+          speakerName = sp[1].trim();
+          characterKey = speakerName.toLowerCase().replace(/\s+/g, "-");
+          emotionHint = (sp[2] || "").trim();
+          cleanText = sp[3].trim();
+          gender = femaleHints.test(speakerName) ? "female" : "male";
+        }
+      }
+
+      if (!cleanText) continue;
+
+      let voiceName: VoiceId = opts.singleVoice;
+      if (opts.mode === "auto_multi") {
+        if (!speakerVoiceMap.has(characterKey)) {
+          const picked =
+            gender === "female"
+              ? femalePool[femaleIdx++ % femalePool.length]
+              : malePool[maleIdx++ % malePool.length];
+          speakerVoiceMap.set(characterKey, picked);
+        }
+        voiceName = speakerVoiceMap.get(characterKey)!;
+      }
+
+      if (!distinctVoices.includes(voiceName)) {
+        distinctVoices.push(voiceName);
+      }
+
+      turns.push({
+        characterKey,
+        speakerName,
+        gender,
+        voiceName,
+        cleanText,
+        emotionHint,
+        isTitle,
+      });
+    }
+
+    if (turns.length > 0) {
+      pieces.push({
+        type: "speech",
+        turns,
+        distinctVoices: distinctVoices.slice(0, 2),
+        primaryVoice: distinctVoices[0] || opts.singleVoice,
+        secondaryVoice: distinctVoices[1],
+      });
+    }
+  };
+
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = silenceRegex.exec(rawText)) !== null) {
+    pushChunk(rawText.slice(lastIdx, match.index));
+    const sec = Math.min(60, Math.max(0.2, parseFloat(match[1].replace(",", ".")) || 2));
+    pieces.push({ type: "silence", seconds: sec });
+    lastIdx = match.index + match[0].length;
+  }
+  pushChunk(rawText.slice(lastIdx));
+  return pieces;
+}
+
 async function synthesizeSpeechPiece(
   ttsAi: GoogleGenAI,
-  piece: Extract<SynthesisBatchPiece, { type: "speech" }>,
+  piece: SpeechBatchPayload,
   config: {
     mode: VoiceSynthesisMode;
     singleVoice: VoiceId;
@@ -268,7 +423,17 @@ async function synthesizeSpeechPiece(
   }
 ): Promise<{ pcm: Buffer; sampleRate: number }> {
   const { mode, singleVoice, compactStyle } = config;
-  const distinctVoices = piece.distinctVoices;
+
+  const derivedVoices: VoiceId[] = [];
+  for (const t of piece.turns) {
+    const v = isValidVoice(t.voiceName) ? t.voiceName : singleVoice;
+    if (!derivedVoices.includes(v)) derivedVoices.push(v);
+  }
+  const distinctVoices =
+    Array.isArray(piece.distinctVoices) && piece.distinctVoices.length > 0
+      ? piece.distinctVoices.filter(isValidVoice)
+      : derivedVoices;
+
   const useMultiSpeaker =
     mode === "auto_multi" && distinctVoices.length === 2 && piece.turns.length > 1;
 
@@ -276,8 +441,8 @@ async function synthesizeSpeechPiece(
   let lastErr: any = null;
 
   if (useMultiSpeaker) {
-    const voice1: VoiceId = VALID_VOICES.includes(distinctVoices[0]) ? distinctVoices[0] : "Charon";
-    const voice2: VoiceId = VALID_VOICES.includes(distinctVoices[1]) ? distinctVoices[1] : "Kore";
+    const voice1: VoiceId = distinctVoices[0];
+    const voice2: VoiceId = distinctVoices[1];
 
     const multiParts = piece.turns.map((t) => ({
       text: ensureTerminalPunctuation(t.cleanText),
@@ -328,11 +493,10 @@ async function synthesizeSpeechPiece(
     const activeVoice: VoiceId =
       mode === "single"
         ? singleVoice
-        : VALID_VOICES.includes(piece.primaryVoice)
+        : isValidVoice(piece.primaryVoice)
         ? piece.primaryVoice
-        : "Kore";
+        : distinctVoices[0] || singleVoice;
 
-    // Preserve distinct parts per turn so different characters (even with same voice) get natural cadence breaks
     const singleParts = piece.turns.map((t) => ({
       text: ensureTerminalPunctuation(t.cleanText),
       speechMetadata: {
@@ -380,19 +544,15 @@ async function synthesizeSpeechPiece(
   return extractedAudio;
 }
 
-/**
- * Distributes actual synthesized PCM duration across turns in a batch by speaking weight
- * so generated .SRT / .LRC subtitles stay tightly synced with real audio output.
- */
 function buildCuesForSpeechPiece(
-  turns: ParsedTurn[],
+  turns: ParsedTurnPayload[],
   startOffsetSec: number,
   actualDurationSec: number,
   startCueIndex: number
-): SubtitleCue[] {
+): SubtitleCuePayload[] {
   const weights = turns.map((t) => Math.max(4, t.cleanText.length + (t.isTitle ? 4 : 0)));
   const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
-  const cues: SubtitleCue[] = [];
+  const cues: SubtitleCuePayload[] = [];
   let cursor = startOffsetSec;
 
   turns.forEach((turn, idx) => {
@@ -400,216 +560,18 @@ function buildCuesForSpeechPiece(
     const endSec = idx === turns.length - 1 ? startOffsetSec + actualDurationSec : cursor + share;
     cues.push({
       index: startCueIndex + idx,
-      speakerName: turn.speakerName,
-      characterKey: turn.characterKey,
-      gender: turn.gender,
+      speakerName: turn.speakerName || "Người dẫn chuyện",
+      characterKey: turn.characterKey || "narrator",
+      gender: turn.gender === "female" ? "female" : "male",
       text: turn.cleanText,
       startSec: Math.round(cursor * 1000) / 1000,
       endSec: Math.round(endSec * 1000) / 1000,
-      isTitle: turn.isTitle,
+      isTitle: Boolean(turn.isTitle),
     });
     cursor = endSec;
   });
 
   return cues;
-}
-
-export default async function handler(req: any, res: any) {
-  if (req.method && req.method !== "POST") {
-    return res.status(405).json({ error: "Method Not Allowed" });
-  }
-
-  try {
-    const apiKey = resolveGeminiApiKey();
-    if (!apiKey) {
-      return res.status(400).json({
-        error:
-          "Chưa tìm thấy biến môi trường GEMINI_API_KEY (hoặc Gemini_API_Key) trên máy chủ. Nếu dùng Vercel, hãy bấm Redeploy sau khi thêm biến môi trường.",
-      });
-    }
-
-    const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-    const {
-      text,
-      batchPiece, // Optional pre-parsed single speech batch from client (keeps Vercel payload < 2.2 MB!)
-      mode = "auto_multi",
-      maleVoice = "Charon",
-      femaleVoice = "Kore",
-      singleVoice = "Kore",
-      stylePrompt = "Natural, warm, expressive",
-      detectTitle = true,
-      titleGender = "male",
-      titlePauseSec = 0,
-      defaultNarratorGender = "male",
-      characterVoiceMap = {},
-      characterGenderMap = {},
-      shadowingMute = "off",
-      responseFormat = "binary", // "binary" (saves 33% bandwidth & avoids Vercel 413!) or "json"
-    } = body;
-
-    const chosenMale: VoiceId = VALID_VOICES.includes(maleVoice) ? maleVoice : "Charon";
-    const chosenFemale: VoiceId = VALID_VOICES.includes(femaleVoice) ? femaleVoice : "Kore";
-    const chosenSingle: VoiceId = VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
-    const safeMode: VoiceSynthesisMode = mode === "single" ? "single" : "auto_multi";
-    const safeTitleGender: "male" | "female" = titleGender === "female" ? "female" : "male";
-    const safeDefaultGender: "male" | "female" = defaultNarratorGender === "female" ? "female" : "male";
-    const safeShadowing: ShadowingMuteMode =
-      shadowingMute === "mute_male" || shadowingMute === "mute_female" ? shadowingMute : "off";
-    const safeTitlePauseSec = Math.min(15, Math.max(0, Number(titlePauseSec) || 0));
-    const compactStyle = String(stylePrompt || "Natural expressive").slice(0, 56);
-
-    let pieces: SynthesisBatchPiece[] = [];
-    let cacheKey = "";
-
-    if (batchPiece && batchPiece.type === "speech" && Array.isArray(batchPiece.turns) && batchPiece.turns.length > 0) {
-      pieces = [batchPiece as Extract<SynthesisBatchPiece, { type: "speech" }>];
-      const turnsSig = batchPiece.turns
-        .map((t: ParsedTurn) => `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.emotionHint || ""}:${t.cleanText}`)
-        .join("||");
-      cacheKey = `batch|${safeMode}|${chosenSingle}|${compactStyle}|${turnsSig}`;
-    } else {
-      if (!text || typeof text !== "string" || !text.trim()) {
-        return res.status(400).json({ error: "Vui lòng nhập văn bản cần chuyển thành giọng nói." });
-      }
-
-      const voiceMapSig = JSON.stringify(characterVoiceMap || {});
-      const genderMapSig = JSON.stringify(characterGenderMap || {});
-      cacheKey = `full|${safeMode}|${chosenMale}|${chosenFemale}|${chosenSingle}|${compactStyle}|${detectTitle}|${safeTitleGender}|${safeTitlePauseSec}|${safeDefaultGender}|${safeShadowing}|${voiceMapSig}|${genderMapSig}|${text.trim()}`;
-
-      const cached = getCachedTts(cacheKey);
-      if (cached) {
-        return sendTtsResponse(res, {
-          wavBuffer: cached.wavBuffer,
-          sampleRate: cached.sampleRate,
-          durationSec: cached.durationSec,
-          cues: cached.cues,
-          apiCallsUsed: 0,
-          cached: true,
-          responseFormat,
-        });
-      }
-
-      const parsed = parseScriptUnified(text, {
-        detectTitle: Boolean(detectTitle),
-        titleGender: safeTitleGender,
-        titlePauseSec: safeTitlePauseSec,
-        defaultNarratorGender: safeDefaultGender,
-        voiceMode: safeMode,
-        maleVoice: chosenMale,
-        femaleVoice: chosenFemale,
-        singleVoice: chosenSingle,
-        characterVoiceMap,
-        characterGenderMap,
-        shadowingMute: safeShadowing,
-      });
-
-      pieces = parsed.batchPieces;
-    }
-
-    if (pieces.length === 0) {
-      return res.status(400).json({ error: "Văn bản không có nội dung hợp lệ để đọc." });
-    }
-
-    const cached = getCachedTts(cacheKey);
-    if (cached) {
-      return sendTtsResponse(res, {
-        wavBuffer: cached.wavBuffer,
-        sampleRate: cached.sampleRate,
-        durationSec: cached.durationSec,
-        cues: cached.cues,
-        apiCallsUsed: 0,
-        cached: true,
-        responseFormat,
-      });
-    }
-
-    const ttsAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: "v1beta",
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
-      },
-    });
-
-    const pcmBuffers: Buffer[] = [];
-    const cues: SubtitleCue[] = [];
-    let sampleRate = 24000;
-    let apiCallsUsed = 0;
-    let timelineCursorSec = 0;
-    let cueCounter = 1;
-
-    for (const piece of pieces) {
-      if (piece.type === "silence") {
-        const silentSamples = Math.round(piece.seconds * sampleRate);
-        pcmBuffers.push(Buffer.alloc(silentSamples * 2));
-        if (piece.mutedTurn) {
-          cues.push({
-            index: cueCounter++,
-            speakerName: piece.mutedTurn.speakerName,
-            characterKey: piece.mutedTurn.characterKey,
-            gender: piece.mutedTurn.gender,
-            text: `[Luyện nói] ${piece.mutedTurn.cleanText}`,
-            startSec: Math.round(timelineCursorSec * 1000) / 1000,
-            endSec: Math.round((timelineCursorSec + piece.seconds) * 1000) / 1000,
-            muted: true,
-          });
-        }
-        timelineCursorSec += piece.seconds;
-      } else {
-        if (apiCallsUsed > 0) {
-          await sleep(550);
-        }
-        const extracted = await synthesizeSpeechPiece(ttsAi, piece, {
-          mode: safeMode,
-          singleVoice: chosenSingle,
-          compactStyle,
-        });
-        apiCallsUsed++;
-        sampleRate = extracted.sampleRate || 24000;
-        const pieceDurationSec = extracted.pcm.length / 2 / sampleRate;
-        pcmBuffers.push(extracted.pcm);
-
-        const pieceCues = buildCuesForSpeechPiece(
-          piece.turns,
-          timelineCursorSec,
-          pieceDurationSec,
-          cueCounter
-        );
-        cues.push(...pieceCues);
-        cueCounter += pieceCues.length;
-        timelineCursorSec += pieceDurationSec;
-      }
-    }
-
-    // 150ms clean trailing silence pad so playback & MP3 frame-delay never clip the final syllable
-    const tailPadSamples = Math.round(sampleRate * 0.15);
-    pcmBuffers.push(Buffer.alloc(tailPadSamples * 2));
-    const totalDurationSec = timelineCursorSec + 0.15;
-
-    const finalWavBuffer = wrapPcmBuffersToWavBuffer(pcmBuffers, sampleRate);
-    setCachedTts(cacheKey, {
-      wavBuffer: finalWavBuffer,
-      sampleRate,
-      durationSec: totalDurationSec,
-      cues,
-      byteSize: finalWavBuffer.byteLength,
-    });
-
-    return sendTtsResponse(res, {
-      wavBuffer: finalWavBuffer,
-      sampleRate,
-      durationSec: totalDurationSec,
-      cues,
-      apiCallsUsed,
-      cached: false,
-      responseFormat,
-    });
-  } catch (error: any) {
-    const formatted = formatCleanTtsError(error);
-    return res.status(formatted.status).json({ error: formatted.message });
-  }
 }
 
 function sendTtsResponse(
@@ -618,7 +580,7 @@ function sendTtsResponse(
     wavBuffer: Buffer;
     sampleRate: number;
     durationSec: number;
-    cues: SubtitleCue[];
+    cues: SubtitleCuePayload[];
     apiCallsUsed: number;
     cached: boolean;
     responseFormat: string;
@@ -651,4 +613,189 @@ function sendTtsResponse(
     cached,
     cues,
   });
+}
+
+export default async function handler(req: any, res: any) {
+  if (req.method && req.method !== "POST") {
+    return res.status(405).json({ error: "Method Not Allowed" });
+  }
+
+  try {
+    const apiKey = resolveGeminiApiKey();
+    if (!apiKey) {
+      return res.status(400).json({
+        error:
+          "Chưa tìm thấy biến môi trường GEMINI_API_KEY (hoặc Gemini_API_Key) trên máy chủ. Nếu dùng Vercel, hãy bấm Redeploy sau khi thêm biến môi trường.",
+      });
+    }
+
+    const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+    const {
+      text,
+      batchPiece,
+      mode = "auto_multi",
+      maleVoice = "Charon",
+      femaleVoice = "Kore",
+      singleVoice = "Kore",
+      stylePrompt = "Natural, warm, expressive",
+      defaultNarratorGender = "male",
+      responseFormat = "binary",
+    } = body;
+
+    const chosenMale: VoiceId = isValidVoice(maleVoice) ? maleVoice : "Charon";
+    const chosenFemale: VoiceId = isValidVoice(femaleVoice) ? femaleVoice : "Kore";
+    const chosenSingle: VoiceId = isValidVoice(singleVoice) ? singleVoice : "Kore";
+    const safeMode: VoiceSynthesisMode = mode === "single" ? "single" : "auto_multi";
+    const safeDefaultGender: "male" | "female" = defaultNarratorGender === "female" ? "female" : "male";
+    const compactStyle = String(stylePrompt || "Natural expressive").slice(0, 56);
+
+    let pieces: BatchPiecePayload[] = [];
+    let cacheKey = "";
+
+    if (
+      batchPiece &&
+      batchPiece.type === "speech" &&
+      Array.isArray(batchPiece.turns) &&
+      batchPiece.turns.length > 0
+    ) {
+      const sanitizedTurns: ParsedTurnPayload[] = batchPiece.turns
+        .filter((t: any) => t && typeof t.cleanText === "string" && t.cleanText.trim().length > 0)
+        .map((t: any) => ({
+          characterKey: String(t.characterKey || "narrator"),
+          speakerName: String(t.speakerName || "Người dẫn chuyện"),
+          gender: t.gender === "female" ? "female" : "male",
+          voiceName: isValidVoice(t.voiceName) ? t.voiceName : chosenSingle,
+          cleanText: String(t.cleanText).trim(),
+          emotionHint: typeof t.emotionHint === "string" ? t.emotionHint : "",
+          isTitle: Boolean(t.isTitle),
+          isNarrator: Boolean(t.isNarrator),
+        }));
+
+      if (sanitizedTurns.length === 0) {
+        return res.status(400).json({ error: "Cụm kịch bản không có nội dung hợp lệ để đọc." });
+      }
+
+      pieces = [
+        {
+          type: "speech",
+          turns: sanitizedTurns,
+          distinctVoices: Array.isArray(batchPiece.distinctVoices)
+            ? batchPiece.distinctVoices.filter(isValidVoice)
+            : undefined,
+          primaryVoice: isValidVoice(batchPiece.primaryVoice) ? batchPiece.primaryVoice : undefined,
+          secondaryVoice: isValidVoice(batchPiece.secondaryVoice)
+            ? batchPiece.secondaryVoice
+            : undefined,
+        },
+      ];
+      const turnsSig = sanitizedTurns
+        .map((t) => `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.emotionHint || ""}:${t.cleanText}`)
+        .join("||");
+      cacheKey = `batch|${safeMode}|${chosenSingle}|${compactStyle}|${turnsSig}`;
+    } else {
+      if (!text || typeof text !== "string" || !text.trim()) {
+        return res.status(400).json({ error: "Vui lòng nhập văn bản cần chuyển thành giọng nói." });
+      }
+      cacheKey = `direct|${safeMode}|${chosenMale}|${chosenFemale}|${chosenSingle}|${compactStyle}|${safeDefaultGender}|${text.trim()}`;
+      pieces = parseDirectTextFallback(text, {
+        mode: safeMode,
+        maleVoice: chosenMale,
+        femaleVoice: chosenFemale,
+        singleVoice: chosenSingle,
+        defaultNarratorGender: safeDefaultGender,
+      });
+    }
+
+    if (pieces.length === 0) {
+      return res.status(400).json({ error: "Văn bản không có nội dung hợp lệ để đọc." });
+    }
+
+    const cached = getCachedTts(cacheKey);
+    if (cached) {
+      return sendTtsResponse(res, {
+        wavBuffer: cached.wavBuffer,
+        sampleRate: cached.sampleRate,
+        durationSec: cached.durationSec,
+        cues: cached.cues,
+        apiCallsUsed: 0,
+        cached: true,
+        responseFormat,
+      });
+    }
+
+    const ttsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+
+    const pcmBuffers: Buffer[] = [];
+    const cues: SubtitleCuePayload[] = [];
+    let sampleRate = 24000;
+    let apiCallsUsed = 0;
+    let timelineCursorSec = 0;
+    let cueCounter = 1;
+
+    for (const piece of pieces) {
+      if (piece.type === "silence") {
+        const silentSamples = Math.round(piece.seconds * sampleRate);
+        pcmBuffers.push(Buffer.alloc(silentSamples * 2));
+        timelineCursorSec += piece.seconds;
+      } else {
+        if (apiCallsUsed > 0) {
+          await sleep(550);
+        }
+        const extracted = await synthesizeSpeechPiece(ttsAi, piece, {
+          mode: safeMode,
+          singleVoice: chosenSingle,
+          compactStyle,
+        });
+        apiCallsUsed++;
+        sampleRate = extracted.sampleRate || 24000;
+        const pieceDurationSec = extracted.pcm.length / 2 / sampleRate;
+        pcmBuffers.push(extracted.pcm);
+
+        const pieceCues = buildCuesForSpeechPiece(
+          piece.turns,
+          timelineCursorSec,
+          pieceDurationSec,
+          cueCounter
+        );
+        cues.push(...pieceCues);
+        cueCounter += pieceCues.length;
+        timelineCursorSec += pieceDurationSec;
+      }
+    }
+
+    // 150ms clean trailing silence pad so playback & MP3 encoding never clip the final syllable
+    const tailPadSamples = Math.round(sampleRate * 0.15);
+    pcmBuffers.push(Buffer.alloc(tailPadSamples * 2));
+    const totalDurationSec = timelineCursorSec + 0.15;
+
+    const finalWavBuffer = wrapPcmBuffersToWavBuffer(pcmBuffers, sampleRate);
+    setCachedTts(cacheKey, {
+      wavBuffer: finalWavBuffer,
+      sampleRate,
+      durationSec: totalDurationSec,
+      cues,
+      byteSize: finalWavBuffer.byteLength,
+    });
+
+    return sendTtsResponse(res, {
+      wavBuffer: finalWavBuffer,
+      sampleRate,
+      durationSec: totalDurationSec,
+      cues,
+      apiCallsUsed,
+      cached: false,
+      responseFormat,
+    });
+  } catch (error: any) {
+    const formatted = formatCleanTtsError(error);
+    return res.status(formatted.status).json({ error: String(formatted.message) });
+  }
 }

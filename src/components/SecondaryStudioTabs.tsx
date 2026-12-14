@@ -424,7 +424,10 @@ export const VoiceVaultTab: React.FC<{
           const errText = await res.text();
           let msg = "Không thể nghe thử giọng lúc này.";
           try {
-            msg = JSON.parse(errText)?.error || msg;
+            const parsed = JSON.parse(errText);
+            if (typeof parsed?.error === "string") msg = parsed.error;
+            else if (typeof parsed?.error?.message === "string") msg = parsed.error.message;
+            else if (typeof parsed?.message === "string") msg = parsed.message;
           } catch {}
           throw new Error(msg);
         }

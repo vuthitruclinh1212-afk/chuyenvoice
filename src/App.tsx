@@ -61,6 +61,27 @@ function decodeBase64Utf8Json<T>(base64Str: string): T | null {
   }
 }
 
+function extractReadableError(input: unknown, fallback: string): string {
+  if (!input) return fallback;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    return trimmed && trimmed !== "[object Object]" ? trimmed : fallback;
+  }
+  if (typeof input === "object") {
+    const obj = input as Record<string, unknown>;
+    if (typeof obj.message === "string" && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    if (obj.error) {
+      return extractReadableError(obj.error, fallback);
+    }
+    if (typeof obj.code === "string" && obj.code.trim()) {
+      return `Lỗi máy chủ (${obj.code.trim()}). Vui lòng thử lại sau giây lát.`;
+    }
+  }
+  return fallback;
+}
+
 async function fetchBinaryTtsBatch(payload: Record<string, unknown>): Promise<BinaryTtsResponse> {
   const res = await fetch("/api/synthesize-segment", {
     method: "POST",
@@ -76,10 +97,10 @@ async function fetchBinaryTtsBatch(payload: Record<string, unknown>): Promise<Bi
   if (!res.ok) {
     const raw = await res.text();
     let msg = `Máy chủ trả về lỗi (${res.status}).`;
-    if (contentType.includes("application/json")) {
+    if (contentType.includes("application/json") || raw.trim().startsWith("{")) {
       try {
         const parsed = JSON.parse(raw);
-        if (parsed?.error) msg = parsed.error;
+        msg = extractReadableError(parsed?.error ?? parsed, msg);
       } catch {}
     } else if (res.status === 413) {
       msg = "Đoạn văn bản vượt quá giới hạn kích thước phản hồi (413). Hãy chèn thêm [Nghỉ 2s] để chia nhỏ.";
@@ -396,6 +417,9 @@ export default function App() {
         if (result) {
           cacheHits++;
         } else {
+          if (apiCallsMade > 0) {
+            await new Promise((r) => setTimeout(r, 650));
+          }
           result = await fetchBinaryTtsBatch({
             batchPiece: speechPiece,
             mode: voiceMode,
@@ -489,7 +513,9 @@ export default function App() {
         setErrorMessage(saveRes.error);
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || "Lỗi khi tổng hợp giọng nói. Vui lòng thử lại.");
+      setErrorMessage(
+        extractReadableError(err, "Lỗi khi tổng hợp giọng nói. Vui lòng thử lại.")
+      );
     } finally {
       setIsGenerating(false);
       setGenerationProgressText("");
@@ -551,7 +577,7 @@ export default function App() {
         );
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || "Lỗi khi xuất tệp âm thanh.");
+      setErrorMessage(extractReadableError(err, "Lỗi khi xuất tệp âm thanh."));
     } finally {
       setIsExporting(false);
     }

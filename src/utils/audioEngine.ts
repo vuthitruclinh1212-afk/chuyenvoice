@@ -12,14 +12,22 @@ import {
 export { computeWaveformPeaks, decodeWavBufferToPcm, encodePcmToWavBuffer };
 
 let dspWorkerInstance: Worker | null = null;
+let dspWorkerDisabled = false;
 let requestCounter = 0;
 const pendingResolvers = new Map<
   number,
   { resolve: (res: DspWorkerResponse) => void; reject: (err: Error) => void }
 >();
 
+function rejectAllPending(reason: string) {
+  for (const [, pending] of pendingResolvers) {
+    pending.reject(new Error(reason));
+  }
+  pendingResolvers.clear();
+}
+
 function getDspWorker(): Worker | null {
-  if (typeof window === "undefined" || typeof Worker === "undefined") {
+  if (dspWorkerDisabled || typeof window === "undefined" || typeof Worker === "undefined") {
     return null;
   }
   if (!dspWorkerInstance) {
@@ -39,9 +47,14 @@ function getDspWorker(): Worker | null {
         }
       };
       dspWorkerInstance.onerror = (err) => {
-        console.warn("DSP Worker error, falling back safely:", err);
+        console.warn("DSP Worker error, falling back to main thread:", err);
+        dspWorkerDisabled = true;
+        dspWorkerInstance?.terminate();
+        dspWorkerInstance = null;
+        rejectAllPending("Worker unavailable");
       };
     } catch {
+      dspWorkerDisabled = true;
       return null;
     }
   }
@@ -50,7 +63,8 @@ function getDspWorker(): Worker | null {
 
 /**
  * Processes raw synthesized chunks through WSOLA speed, anti-aliased pitch shifting,
- * and `pauseBetweenMs` gap adjustment inside a background Web Worker (60fps UI!).
+ * and `pauseBetweenMs` gap adjustment inside a background Web Worker (60fps UI!),
+ * with seamless automatic fallback to main-thread DSP if Worker is blocked.
  */
 export async function processMasterChunksAsync(
   chunks: SynthesizedChunk[],
@@ -67,40 +81,43 @@ export async function processMasterChunksAsync(
   const worker = getDspWorker();
 
   if (worker) {
-    const id = ++requestCounter;
-    // Clone buffers so original raw chunks remain intact for subsequent slider drags!
-    const clonedItems = chunks.map((c) => ({
-      kind: c.kind,
-      durationSec: c.durationSec,
-      wavBuffer: c.wavBuffer ? c.wavBuffer.slice(0) : undefined,
-    }));
-    const transferables = clonedItems
-      .map((c) => c.wavBuffer)
-      .filter((b): b is ArrayBuffer => Boolean(b));
+    try {
+      const id = ++requestCounter;
+      const clonedItems = chunks.map((c) => ({
+        kind: c.kind,
+        durationSec: c.durationSec,
+        wavBuffer: c.wavBuffer ? c.wavBuffer.slice(0) : undefined,
+      }));
+      const transferables = clonedItems
+        .map((c) => c.wavBuffer)
+        .filter((b): b is ArrayBuffer => Boolean(b));
 
-    const response = await new Promise<DspWorkerResponse>((resolve, reject) => {
-      pendingResolvers.set(id, { resolve, reject });
-      worker.postMessage(
-        {
-          id,
-          type: "process_master",
-          wavBuffers: clonedItems,
-          globalSpeed,
-          globalPitch,
-          pauseBetweenMs,
-        },
-        transferables
-      );
-    });
+      const response = await new Promise<DspWorkerResponse>((resolve, reject) => {
+        pendingResolvers.set(id, { resolve, reject });
+        worker.postMessage(
+          {
+            id,
+            type: "process_master",
+            wavBuffers: clonedItems,
+            globalSpeed,
+            globalPitch,
+            pauseBetweenMs,
+          },
+          transferables
+        );
+      });
 
-    if (response.type === "process_master_result") {
-      return {
-        wavBuffer: response.wavBuffer,
-        wavBlob: new Blob([response.wavBuffer], { type: "audio/wav" }),
-        sampleRate: response.sampleRate,
-        durationSec: response.durationSec,
-        waveformPeaks: response.waveformPeaks,
-      };
+      if (response.type === "process_master_result") {
+        return {
+          wavBuffer: response.wavBuffer,
+          wavBlob: new Blob([response.wavBuffer], { type: "audio/wav" }),
+          sampleRate: response.sampleRate,
+          durationSec: response.durationSec,
+          waveformPeaks: response.waveformPeaks,
+        };
+      }
+    } catch (workerErr) {
+      console.warn("Falling back to main-thread DSP:", workerErr);
     }
   }
 
@@ -165,27 +182,31 @@ export async function convertWavBufferToExportAsync(
 
   const worker = getDspWorker();
   if (worker) {
-    const id = ++requestCounter;
-    const copy = wavBuffer.slice(0);
-    const response = await new Promise<DspWorkerResponse>((resolve, reject) => {
-      pendingResolvers.set(id, { resolve, reject });
-      worker.postMessage(
-        {
-          id,
-          type: "encode_mp3",
-          wavBuffer: copy,
-          kbps: mp3Kbps,
-        },
-        [copy]
-      );
-    });
+    try {
+      const id = ++requestCounter;
+      const copy = wavBuffer.slice(0);
+      const response = await new Promise<DspWorkerResponse>((resolve, reject) => {
+        pendingResolvers.set(id, { resolve, reject });
+        worker.postMessage(
+          {
+            id,
+            type: "encode_mp3",
+            wavBuffer: copy,
+            kbps: mp3Kbps,
+          },
+          [copy]
+        );
+      });
 
-    if (response.type === "encode_mp3_result") {
-      return {
-        blob: new Blob([response.buffer], { type: response.mimeType }),
-        actualFormat: response.actualFormat,
-        didFallback: response.didFallback,
-      };
+      if (response.type === "encode_mp3_result") {
+        return {
+          blob: new Blob([response.buffer], { type: response.mimeType }),
+          actualFormat: response.actualFormat,
+          didFallback: response.didFallback,
+        };
+      }
+    } catch (workerErr) {
+      console.warn("Falling back to main-thread MP3 encoder:", workerErr);
     }
   }
 
