@@ -406,6 +406,110 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
   };
 }
 
+function ensureTerminalPunctuation(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return trimmed;
+  if (/[.!?…;。！？；]$/.test(trimmed)) {
+    return trimmed;
+  }
+  return /[\u4e00-\u9fff]$/.test(trimmed) ? `${trimmed}。` : `${trimmed}.`;
+}
+
+/**
+ * Extracts and concatenates PCM from ALL audio parts in a Gemini TTS response
+ * (protects against multi-part audio responses where reading only parts[0] would drop the tail).
+ */
+function extractAllAudioPcmFromResponse(response: any): { pcm: Buffer; sampleRate: number } | null {
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+
+  const pcmList: Buffer[] = [];
+  let sampleRate = 24000;
+
+  for (const part of parts) {
+    const data = part?.inlineData?.data;
+    if (typeof data === "string" && data.length > 0) {
+      const extracted = extractPcmFromWavBase64(data);
+      if (extracted.pcm.length > 0) {
+        sampleRate = extracted.sampleRate || sampleRate;
+        pcmList.push(extracted.pcm);
+      }
+    }
+  }
+
+  if (pcmList.length === 0) return null;
+  return {
+    pcm: pcmList.length === 1 ? pcmList[0] : Buffer.concat(pcmList),
+    sampleRate,
+  };
+}
+
+/**
+ * Keeps normal passages (<= 1500 chars) in ONE single API call, while safely splitting
+ * very long passages at sentence boundaries so the TTS model never hits its per-turn audio cap.
+ */
+function splitLongSpeechPieceIfNeeded(
+  piece: Extract<TimelinePiece, { type: "speech" }>,
+  maxChars = 1500
+): Extract<TimelinePiece, { type: "speech" }>[] {
+  const totalChars = piece.turns.reduce((sum, t) => sum + t.cleanText.length, 0);
+  if (totalChars <= maxChars) {
+    return [piece];
+  }
+
+  const expandedTurns: ParsedTurn[] = [];
+  for (const turn of piece.turns) {
+    if (turn.cleanText.length <= maxChars) {
+      expandedTurns.push(turn);
+      continue;
+    }
+    const sentences = turn.cleanText.match(/[^.!?。！？\n]+[.!?。！？]?/g) || [turn.cleanText];
+    let current = "";
+    for (const s of sentences) {
+      const trimmedS = s.trim();
+      if (!trimmedS) continue;
+      if (current.length + trimmedS.length + 1 > maxChars && current.length > 0) {
+        expandedTurns.push({ ...turn, cleanText: current.trim() });
+        current = trimmedS;
+      } else {
+        current = current ? `${current} ${trimmedS}` : trimmedS;
+      }
+    }
+    if (current.trim()) {
+      expandedTurns.push({ ...turn, cleanText: current.trim() });
+    }
+  }
+
+  const subPieces: Extract<TimelinePiece, { type: "speech" }>[] = [];
+  let batch: ParsedTurn[] = [];
+  let batchChars = 0;
+
+  const flushBatch = () => {
+    if (batch.length === 0) return;
+    const hasMale = batch.some((t) => t.speakerTag === "Nam");
+    const hasFemale = batch.some((t) => t.speakerTag === "Nu");
+    subPieces.push({
+      type: "speech",
+      turns: batch,
+      hasBothGenders: hasMale && hasFemale,
+      singleGender: hasFemale && !hasMale ? "female" : "male",
+    });
+    batch = [];
+    batchChars = 0;
+  };
+
+  for (const t of expandedTurns) {
+    if (batchChars + t.cleanText.length > maxChars && batch.length > 0) {
+      flushBatch();
+    }
+    batch.push(t);
+    batchChars += t.cleanText.length;
+  }
+  flushBatch();
+
+  return subPieces;
+}
+
 async function synthesizeSpeechPiece(
   ttsAi: GoogleGenAI,
   piece: Extract<TimelinePiece, { type: "speech" }>,
@@ -416,18 +520,18 @@ async function synthesizeSpeechPiece(
     chosenSingle: VoiceId;
     compactStyle: string;
   }
-): Promise<string> {
+): Promise<{ pcm: Buffer; sampleRate: number }> {
   const { mode, chosenMale, chosenFemale, chosenSingle, compactStyle } = config;
   const useMultiSpeaker = mode === "auto_multi" && piece.hasBothGenders && piece.turns.length > 1;
 
-  let base64Audio: string | undefined;
+  let extractedAudio: { pcm: Buffer; sampleRate: number } | null = null;
   let lastErr: any = null;
 
   if (useMultiSpeaker) {
     const multiParts = piece.turns.map((t) => ({
-      text: `${t.speakerTag}: ${t.cleanText}`,
+      text: ensureTerminalPunctuation(t.cleanText),
       speechMetadata: {
-        speaker: t.speakerTag,
+        speaker: t.speakerTag === "Nu" ? "Speaker2" : "Speaker1",
         style: t.isTitle ? `Clear studio title announcement, ${compactStyle}` : compactStyle,
       },
     }));
@@ -446,11 +550,11 @@ async function synthesizeSpeechPiece(
                 multiSpeakerVoiceConfig: {
                   speakerVoiceConfigs: [
                     {
-                      speaker: "Nam",
+                      speaker: "Speaker1",
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenMale } },
                     },
                     {
-                      speaker: "Nu",
+                      speaker: "Speaker2",
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenFemale } },
                     },
                   ],
@@ -458,19 +562,21 @@ async function synthesizeSpeechPiece(
               },
             },
           }),
-          35000,
+          40000,
           "Multi-speaker TTS timeout"
         );
-        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) break;
+        extractedAudio = extractAllAudioPcmFromResponse(response);
+        if (extractedAudio) break;
       } catch (err: any) {
         lastErr = err;
       }
     }
   }
 
-  if (!base64Audio) {
-    const cleanFullText = piece.turns.map((t) => t.cleanText).join(" ");
+  if (!extractedAudio) {
+    const cleanFullText = ensureTerminalPunctuation(
+      piece.turns.map((t) => ensureTerminalPunctuation(t.cleanText)).join(" ")
+    );
     const isSingleTitleOnly = piece.turns.length === 1 && Boolean(piece.turns[0].isTitle);
     const activeVoice: VoiceId =
       mode === "single"
@@ -515,22 +621,22 @@ async function synthesizeSpeechPiece(
               },
             },
           }),
-          35000,
+          40000,
           "Single-speaker TTS timeout"
         );
-        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) break;
+        extractedAudio = extractAllAudioPcmFromResponse(response);
+        if (extractedAudio) break;
       } catch (err: any) {
         lastErr = err;
       }
     }
   }
 
-  if (!base64Audio) {
+  if (!extractedAudio) {
     throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh.");
   }
 
-  return base64Audio;
+  return extractedAudio;
 }
 
 export default async function handler(req: any, res: any) {
@@ -584,15 +690,25 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const pieces = buildTimelinePieces(text, {
+    const rawPieces = buildTimelinePieces(text, {
       detectTitle: Boolean(detectTitle),
       titleGender: safeTitleGender,
       titlePauseSec: safeTitlePauseSec,
       defaultNarratorGender: safeDefaultGender,
     });
 
-    if (pieces.length === 0) {
+    if (rawPieces.length === 0) {
       return res.status(400).json({ error: "Văn bản không có nội dung hợp lệ để đọc." });
+    }
+
+    // Expand only pieces that exceed 1500 characters so normal texts stay 1 single call
+    const pieces: TimelinePiece[] = [];
+    for (const piece of rawPieces) {
+      if (piece.type === "silence") {
+        pieces.push(piece);
+      } else {
+        pieces.push(...splitLongSpeechPieceIfNeeded(piece, 1500));
+      }
     }
 
     const ttsAi = new GoogleGenAI({
@@ -605,25 +721,6 @@ export default async function handler(req: any, res: any) {
       },
     });
 
-    // Fast path: 1 single speech piece with no silence tags => return WAV directly (1 API call!)
-    if (pieces.length === 1 && pieces[0].type === "speech") {
-      const singleWavBase64 = await synthesizeSpeechPiece(ttsAi, pieces[0], {
-        mode: mode === "single" ? "single" : "auto_multi",
-        chosenMale,
-        chosenFemale,
-        chosenSingle,
-        compactStyle,
-      });
-
-      setCachedTts(cacheKey, singleWavBase64);
-      return res.status(200).json({
-        audioBase64: singleWavBase64,
-        mimeType: "audio/wav",
-        apiCallsUsed: 1,
-      });
-    }
-
-    // Multi-piece path (exact PCM silence blocks spliced between synthesized speech chunks)
     const pcmBuffers: Buffer[] = [];
     let sampleRate = 24000;
     let apiCallsUsed = 0;
@@ -631,12 +728,12 @@ export default async function handler(req: any, res: any) {
     for (const piece of pieces) {
       if (piece.type === "silence") {
         const silentSamples = Math.round(piece.seconds * sampleRate);
-        pcmBuffers.push(Buffer.alloc(silentSamples * 2)); // 16-bit mono silence (zeros)
+        pcmBuffers.push(Buffer.alloc(silentSamples * 2));
       } else {
         if (apiCallsUsed > 0) {
-          await sleep(700); // Gentle pacing between chunks
+          await sleep(600);
         }
-        const wavBase64 = await synthesizeSpeechPiece(ttsAi, piece, {
+        const extracted = await synthesizeSpeechPiece(ttsAi, piece, {
           mode: mode === "single" ? "single" : "auto_multi",
           chosenMale,
           chosenFemale,
@@ -644,11 +741,13 @@ export default async function handler(req: any, res: any) {
           compactStyle,
         });
         apiCallsUsed++;
-        const extracted = extractPcmFromWavBase64(wavBase64);
         sampleRate = extracted.sampleRate || 24000;
         pcmBuffers.push(extracted.pcm);
       }
     }
+
+    // Add 150ms clean trailing silence pad so audio playback & MP3 encoding never clip the final syllable
+    pcmBuffers.push(Buffer.alloc(Math.round(sampleRate * 0.15) * 2));
 
     const finalWavBase64 = wrapPcmBuffersToWavBase64(pcmBuffers, sampleRate);
     setCachedTts(cacheKey, finalWavBase64);

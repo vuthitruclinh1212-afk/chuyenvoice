@@ -83,8 +83,9 @@ export function decodeWavBase64ToPcm(base64Wav: string): DecodedWavPcm {
 }
 
 /**
- * Pitch-preserving Time-Domain SOLA (Synchronized Overlap-Add) time stretcher.
- * Adjusts speed factor while preserving vocal pitch.
+ * Pitch-preserving Time-Domain WSOLA (Waveform Similarity Overlap-Add) time stretcher.
+ * Uses a drift-free nominal frame clock (`frameIndex * synthesisHop * clampedSpeed`)
+ * so `inPos` NEVER drifts behind `outPos` and NEVER truncates the final words of the audio.
  */
 export function timeStretchPcm(samples: Int16Array, sampleRate: number, speedFactor: number): Int16Array {
   const clampedSpeed = Math.min(3.0, Math.max(0.35, speedFactor));
@@ -92,14 +93,16 @@ export function timeStretchPcm(samples: Int16Array, sampleRate: number, speedFac
     return samples;
   }
 
-  const windowSize = Math.floor(sampleRate * 0.03);
-  const overlapSize = Math.floor(sampleRate * 0.01);
-  const searchRadius = Math.floor(sampleRate * 0.008);
+  const windowSize = Math.floor(sampleRate * 0.03); // 30ms
+  const overlapSize = Math.floor(sampleRate * 0.01); // 10ms
+  const searchRadius = Math.floor(sampleRate * 0.008); // 8ms
   const synthesisHop = windowSize - overlapSize;
-  const analysisHop = Math.max(1, Math.round(synthesisHop * clampedSpeed));
+  const exactAnalysisStep = synthesisHop * clampedSpeed;
 
-  const estimatedOutLen = Math.ceil(samples.length / clampedSpeed) + windowSize * 2;
-  const outFloat = new Float32Array(estimatedOutLen);
+  // Generous allocation to guarantee we never prematurely stop before reaching the very end of `samples`
+  const maxFrames = Math.ceil(samples.length / exactAnalysisStep) + 8;
+  const outCapacity = maxFrames * synthesisHop + windowSize * 4;
+  const outFloat = new Float32Array(outCapacity);
 
   const firstLen = Math.min(windowSize, samples.length);
   for (let i = 0; i < firstLen; i++) {
@@ -107,14 +110,21 @@ export function timeStretchPcm(samples: Int16Array, sampleRate: number, speedFac
   }
 
   let outPos = synthesisHop;
-  let inPos = analysisHop;
+  let frameIndex = 1;
+  let lastConsumedInEnd = firstLen;
 
-  while (inPos + windowSize + searchRadius < samples.length && outPos + windowSize < estimatedOutLen) {
+  while (outPos + windowSize < outCapacity) {
+    // Drift-free nominal input position (floating-point locked to output timeline)
+    const nominalInPos = Math.round(frameIndex * exactAnalysisStep);
+    if (nominalInPos + overlapSize >= samples.length) {
+      break;
+    }
+
     let bestOffset = 0;
     let bestCorr = -Infinity;
 
     for (let delta = -searchRadius; delta <= searchRadius; delta += 2) {
-      const candidateIn = inPos + delta;
+      const candidateIn = nominalInPos + delta;
       if (candidateIn < 0 || candidateIn + overlapSize >= samples.length) continue;
 
       let corr = 0;
@@ -127,25 +137,40 @@ export function timeStretchPcm(samples: Int16Array, sampleRate: number, speedFac
       }
     }
 
-    const alignedIn = Math.max(0, inPos + bestOffset);
+    const alignedIn = Math.max(0, Math.min(samples.length - overlapSize, nominalInPos + bestOffset));
 
+    // Smooth Hann/linear cross-fade over overlap region
     for (let k = 0; k < overlapSize; k++) {
-      const fadeOut = 1 - k / overlapSize;
       const fadeIn = k / overlapSize;
+      const fadeOut = 1 - fadeIn;
       outFloat[outPos + k] = outFloat[outPos + k] * fadeOut + samples[alignedIn + k] * fadeIn;
     }
 
-    for (let k = overlapSize; k < windowSize; k++) {
-      if (alignedIn + k < samples.length) {
-        outFloat[outPos + k] = samples[alignedIn + k];
-      }
+    // Copy non-overlapping portion up to end of input
+    const copyEnd = Math.min(windowSize, samples.length - alignedIn);
+    for (let k = overlapSize; k < copyEnd; k++) {
+      outFloat[outPos + k] = samples[alignedIn + k];
     }
 
+    lastConsumedInEnd = Math.max(lastConsumedInEnd, alignedIn + copyEnd);
     outPos += synthesisHop;
-    inPos = alignedIn + analysisHop;
+    frameIndex++;
+
+    if (alignedIn + copyEnd >= samples.length) {
+      break;
+    }
   }
 
-  const finalLength = Math.min(outPos + overlapSize, estimatedOutLen);
+  // Append any remaining tail samples so the final syllables are 100% preserved
+  if (lastConsumedInEnd < samples.length && outPos < outCapacity) {
+    const remaining = Math.min(samples.length - lastConsumedInEnd, outCapacity - outPos);
+    for (let i = 0; i < remaining; i++) {
+      outFloat[outPos + i] = samples[lastConsumedInEnd + i];
+    }
+    outPos += remaining;
+  }
+
+  const finalLength = Math.min(outPos + overlapSize, outCapacity);
   const result = new Int16Array(finalLength);
   for (let i = 0; i < finalLength; i++) {
     const val = Math.round(outFloat[i]);
@@ -251,8 +276,13 @@ export function encodePcmToMp3Blob(samples: Int16Array, sampleRate = 24000, kbps
     const sampleBlockSize = 1152;
     const mp3Data: BlobPart[] = [];
 
-    for (let i = 0; i < samples.length; i += sampleBlockSize) {
-      const sampleChunk = samples.subarray(i, i + sampleBlockSize);
+    // Append 150ms silent tail so MP3 encoder frame-delay never clips the final syllable
+    const tailPadSamples = Math.floor(sampleRate * 0.15);
+    const padded = new Int16Array(samples.length + tailPadSamples);
+    padded.set(samples, 0);
+
+    for (let i = 0; i < padded.length; i += sampleBlockSize) {
+      const sampleChunk = padded.subarray(i, i + sampleBlockSize);
       const mp3buf = mp3encoder.encodeBuffer(sampleChunk);
       if (mp3buf && mp3buf.length > 0) {
         mp3Data.push(new Uint8Array(mp3buf).buffer as ArrayBuffer);
