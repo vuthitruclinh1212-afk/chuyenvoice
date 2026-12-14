@@ -2,23 +2,134 @@
 
 @layer base {
   :root {
+    --font-serif-crest: 'Cinzel', Georgia, serif;
     --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F8FAFC;
-    color: #0F172A;
+    background-color: #04090e;
+    background-image:
+      radial-gradient(ellipse 85% 42% at 50% -8%, rgba(0, 229, 255, 0.13), transparent 68%),
+      radial-gradient(ellipse 50% 45% at 88% 22%, rgba(16, 185, 129, 0.08), transparent 62%),
+      radial-gradient(ellipse 55% 45% at 14% 78%, rgba(139, 92, 246, 0.08), transparent 65%),
+      linear-gradient(180deg, #040a10 0%, #07131d 52%, #050c13 100%);
+    background-attachment: fixed;
+    color: #e6f1f5;
+    min-height: 100vh;
   }
 
-  h1, h2, h3, h4, .font-display {
+  .font-crest {
+    font-family: var(--font-serif-crest);
+  }
+
+  .font-display {
     font-family: var(--font-display);
   }
 
-  .font-mono, .tabular-nums {
+  .font-mono,
+  .tabular-nums {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Custom sleek deep-sea scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(6, 16, 25, 0.65);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 255, 178, 0.45);
+}
+
+/* Custom Siren bioluminescent range slider */
+input[type='range'].siren-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.45), rgba(56, 189, 248, 0.45));
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].siren-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #d9fff5, #38bdf8 65%, #0284c7);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.65);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+input[type='range'].siren-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 14px rgba(0, 255, 178, 0.85);
+}
+
+input[type='range'].siren-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #d9fff5, #38bdf8 65%, #0284c7);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.65);
+}
+
+/* Bioluminescent CTA button glow */
+.siren-cta-glow {
+  background: linear-gradient(135deg, #0b7a75 0%, #10b981 48%, #0ea5e9 100%);
+  box-shadow:
+    0 0 24px rgba(16, 185, 129, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.siren-cta-glow:hover:not(:disabled) {
+  box-shadow:
+    0 0 32px rgba(0, 255, 178, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Glowing Siren Play Orb */
+.siren-play-orb {
+  background: radial-gradient(circle at 35% 30%, #3b6978 0%, #0e384b 58%, #061824 100%);
+  box-shadow:
+    0 0 0 2px rgba(56, 189, 248, 0.45),
+    0 0 24px rgba(0, 229, 255, 0.36),
+    inset 0 1px 12px rgba(0, 255, 178, 0.28);
+}
+.siren-play-orb:hover:not(:disabled) {
+  box-shadow:
+    0 0 0 2px rgba(0, 255, 178, 0.72),
+    0 0 30px rgba(0, 255, 178, 0.5),
+    inset 0 1px 14px rgba(0, 255, 178, 0.42);
+}
+
+/* Bronze Art Nouveau glass panel */
+.siren-bronze-panel {
+  background: linear-gradient(180deg, rgba(10, 24, 36, 0.86) 0%, rgba(6, 16, 25, 0.92) 100%);
+  border: 1px solid rgba(200, 146, 70, 0.44);
+  box-shadow:
+    0 12px 36px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(212, 175, 55, 0.16);
+}
+
+.siren-abyss-panel {
+  background: linear-gradient(180deg, rgba(10, 24, 36, 0.78) 0%, rgba(6, 16, 25, 0.86) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(125, 211, 252, 0.08);
 }

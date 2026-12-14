@@ -4,7 +4,6 @@ dotenv.config();
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import analyzeScriptHandler from "./api/analyze-script";
 import synthesizeSegmentHandler from "./api/synthesize-segment";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -14,11 +13,19 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: "15mb" }));
+  // Aligned with Vercel Serverless 4.5MB payload limit
+  app.use(express.json({ limit: "4mb" }));
 
   // Mount API routes (shared with Vercel /api/*.ts Serverless Functions)
-  app.post("/api/analyze-script", (req, res) => analyzeScriptHandler(req, res));
   app.post("/api/synthesize-segment", (req, res) => synthesizeSegmentHandler(req, res));
+
+  // Strict JSON fallback for any unmatched /api/* route or wrong HTTP method
+  // Prevents SPA fallback from ever returning HTML for API requests
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({
+      error: "API endpoint không tồn tại hoặc phương thức HTTP không được hỗ trợ.",
+    });
+  });
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -36,7 +43,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`VoxStage Studio server running on http://localhost:${PORT}`);
+    console.log(`VoxStage AI Siren Studio server running on http://localhost:${PORT}`);
   });
 }
 

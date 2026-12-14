@@ -1,7 +1,8 @@
-import { HistoryAudioRecord } from "../types/studio";
+import type { HistoryAudioRecord, HistoryRecordMeta } from "../types/studio";
+import { base64ToArrayBuffer } from "./audioEngine";
 
 const DB_NAME = "VoxStageStudioHistoryDB";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "audio_takes";
 
 function openHistoryDB(): Promise<IDBDatabase> {
@@ -18,7 +19,40 @@ function openHistoryDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadAllHistoryRecords(): Promise<HistoryAudioRecord[]> {
+function stripAudioPayload(record: HistoryAudioRecord): HistoryRecordMeta {
+  const byteSize =
+    typeof record.byteSize === "number" && record.byteSize > 0
+      ? record.byteSize
+      : record.wavBlob
+      ? record.wavBlob.size
+      : record.wavBase64
+      ? Math.floor((record.wavBase64.length * 3) / 4)
+      : 0;
+
+  return {
+    id: record.id,
+    fileName: record.fileName,
+    createdAt: record.createdAt,
+    durationSec: record.durationSec,
+    characterCount: record.characterCount,
+    segmentCount: record.segmentCount,
+    languages: record.languages || ["vi"],
+    globalSpeed: record.globalSpeed ?? 1.0,
+    globalPitch: record.globalPitch ?? 0,
+    pauseBetweenMs: record.pauseBetweenMs ?? 0,
+    acousticPreset: record.acousticPreset || "clean_studio",
+    scriptPreview: record.scriptPreview || "",
+    charactersSummary: record.charactersSummary || [],
+    waveformPeaks: record.waveformPeaks || [],
+    byteSize,
+    cues: record.cues,
+  };
+}
+
+/**
+ * Loads ONLY lightweight metadata into React state (never holding multi-megabyte audio Blobs in RAM!).
+ */
+export async function loadHistoryMetadataList(): Promise<HistoryRecordMeta[]> {
   try {
     const db = await openHistoryDB();
     return new Promise((resolve, reject) => {
@@ -27,29 +61,84 @@ export async function loadAllHistoryRecords(): Promise<HistoryAudioRecord[]> {
       const req = store.getAll();
       req.onsuccess = () => {
         const records = (req.result as HistoryAudioRecord[]) || [];
-        records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        resolve(records);
+        const metas = records
+          .map(stripAudioPayload)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        resolve(metas);
       };
       req.onerror = () => reject(req.error);
     });
   } catch (err) {
-    console.warn("IndexedDB load fallback:", err);
+    console.warn("IndexedDB load metadata error:", err);
     return [];
   }
 }
 
-export async function saveHistoryRecord(record: HistoryAudioRecord): Promise<void> {
+/**
+ * On-demand audio Blob fetcher for replay or export.
+ * Automatically upgrades legacy Base64 records transparently!
+ */
+export async function loadHistoryAudioBlob(id: string): Promise<Blob | null> {
   try {
     const db = await openHistoryDB();
     return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const rec = req.result as HistoryAudioRecord | undefined;
+        if (!rec) return resolve(null);
+        if (rec.wavBlob instanceof Blob) {
+          return resolve(rec.wavBlob);
+        }
+        if (typeof rec.wavBase64 === "string" && rec.wavBase64.length > 0) {
+          const buf = base64ToArrayBuffer(rec.wavBase64);
+          return resolve(new Blob([buf], { type: "audio/wav" }));
+        }
+        resolve(null);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn("IndexedDB load audio blob error:", err);
+    return null;
+  }
+}
+
+/**
+ * Persists audio take as compact binary `Blob` (~33% smaller than Base64).
+ * Surfaces clear Vietnamese error if browser quota is reached (`QuotaExceededError`).
+ */
+export async function saveHistoryRecord(
+  meta: HistoryRecordMeta,
+  wavBlob: Blob
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const db = await openHistoryDB();
+    const record: HistoryAudioRecord = {
+      ...meta,
+      byteSize: wavBlob.size,
+      wavBlob,
+    };
+    await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
       store.put(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
     });
-  } catch (err) {
+    return { ok: true };
+  } catch (err: any) {
+    const name = err?.name || "";
+    if (name === "QuotaExceededError" || String(err?.message || "").includes("quota")) {
+      return {
+        ok: false,
+        error: "Bộ nhớ trình duyệt (IndexedDB) đã đầy. Hãy xóa bớt vài bản thu cũ trong mục Lịch Sử rồi lưu lại.",
+      };
+    }
     console.warn("IndexedDB save error:", err);
+    return { ok: false, error: "Không thể lưu vào Lịch Sử trình duyệt lúc này." };
   }
 }
 

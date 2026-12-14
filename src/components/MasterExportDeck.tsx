@@ -1,223 +1,304 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Play,
   Pause,
   Download,
-  BookmarkPlus,
-  RotateCcw,
+  Save,
+  Check,
+  Loader2,
+  Subtitles,
+  Wand2,
 } from "lucide-react";
-import { AudioExportFormat } from "../types/studio";
-import { formatTimecode, sanitizeAudioFileName } from "../utils/audioEngine";
+import {
+  ACOUSTIC_PRESETS,
+  AcousticPresetId,
+  ExportQualityKey,
+  ShadowingMuteMode,
+} from "../types/studio";
+import { formatTimecode } from "../utils/audioEngine";
+import { BronzeFiligreeCorners } from "./SirenChrome";
 
 interface MasterExportDeckProps {
-  hasMasterAudio: boolean;
-  isPlayingMaster: boolean;
-  currentTimeSec: number;
-  durationSec: number;
+  hasAudio: boolean;
+  masterAudioUrl: string | null;
+  masterDurationSec: number;
   waveformPeaks: number[];
-  customFileName: string;
-  exportFormat: AudioExportFormat;
-  mp3Kbps: number;
+  isProcessingDsp: boolean;
+  fileName: string;
+  onChangeFileName: (name: string) => void;
+  exportQuality: ExportQualityKey;
+  onChangeExportQuality: (q: ExportQualityKey) => void;
   globalSpeed: number;
+  onChangeGlobalSpeed: (val: number) => void;
   globalPitch: number;
+  onChangeGlobalPitch: (val: number) => void;
   pauseBetweenMs: number;
-  onTogglePlayMaster: () => void;
-  onSeekMaster: (ratio: number) => void;
-  onChangeCustomFileName: (name: string) => void;
-  onChangeExportFormat: (format: AudioExportFormat, kbps: number) => void;
-  onChangeGlobalSpeed: (speed: number) => void;
-  onChangeGlobalPitch: (pitch: number) => void;
-  onChangePauseBetweenMs: (ms: number) => void;
+  onChangePauseBetweenMs: (val: number) => void;
+  shadowingMute: ShadowingMuteMode;
+  onChangeShadowingMute: (mode: ShadowingMuteMode) => void;
+  acousticPreset: AcousticPresetId;
+  onChangeAcousticPreset: (preset: AcousticPresetId) => void;
+  isExporting: boolean;
+  savedJustNow: boolean;
+  onSaveToHistory: () => void;
   onDownloadMaster: () => void;
-  onSaveSnapshotToHistory: () => void;
+  onDownloadSrt: () => void;
+  hasSubtitles: boolean;
+  onPlaybackTimeUpdate?: (timeSec: number) => void;
 }
 
+const SHADOWING_STEPS: { value: number; mode: ShadowingMuteMode; label: string }[] = [
+  { value: 0, mode: "off", label: "Tắt" },
+  { value: 1, mode: "mute_male", label: "Tắt Nam" },
+  { value: 2, mode: "mute_female", label: "Tắt Nữ" },
+];
+
 export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
-  hasMasterAudio,
-  isPlayingMaster,
-  currentTimeSec,
-  durationSec,
+  hasAudio,
+  masterAudioUrl,
+  masterDurationSec,
   waveformPeaks,
-  customFileName,
-  exportFormat,
-  mp3Kbps,
+  isProcessingDsp,
+  fileName,
+  onChangeFileName,
+  exportQuality,
+  onChangeExportQuality,
   globalSpeed,
-  globalPitch,
-  pauseBetweenMs,
-  onTogglePlayMaster,
-  onSeekMaster,
-  onChangeCustomFileName,
-  onChangeExportFormat,
   onChangeGlobalSpeed,
+  globalPitch,
   onChangeGlobalPitch,
+  pauseBetweenMs,
   onChangePauseBetweenMs,
+  shadowingMute,
+  onChangeShadowingMute,
+  acousticPreset,
+  onChangeAcousticPreset,
+  isExporting,
+  savedJustNow,
+  onSaveToHistory,
   onDownloadMaster,
-  onSaveSnapshotToHistory,
+  onDownloadSrt,
+  hasSubtitles,
+  onPlaybackTimeUpdate,
 }) => {
-  const progressRatio = durationSec > 0 ? Math.min(1, currentTimeSec / durationSec) : 0;
-  const previewFileName = sanitizeAudioFileName(customFileName, exportFormat);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(masterDurationSec);
+
+  useEffect(() => {
+    setDuration(masterDurationSec);
+  }, [masterDurationSec]);
+
+  useEffect(() => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+  }, [masterAudioUrl]);
+
+  const togglePlay = () => {
+    const audio = audioRef.current;
+    if (!audio || !masterAudioUrl) return;
+    if (isPlaying) {
+      audio.pause();
+    } else {
+      audio.play().catch((e) => console.warn("Playback error:", e));
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const audio = audioRef.current;
+    if (!audio || !hasAudio || duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const targetSec = ratio * duration;
+    audio.currentTime = targetSec;
+    setCurrentTime(targetSec);
+    onPlaybackTimeUpdate?.(targetSec);
+  };
+
+  const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+
+  // Placeholder aesthetic symmetric waveform before first synthesis
+  const displayPeaks =
+    waveformPeaks.length > 0
+      ? waveformPeaks
+      : Array.from({ length: 84 }, (_, i) => {
+          const wave = Math.abs(Math.sin(i * 0.34)) * 0.55 + Math.abs(Math.cos(i * 0.19)) * 0.3;
+          return Math.max(0.1, Math.min(0.92, wave));
+        });
+
+  const shadowingSliderVal =
+    shadowingMute === "mute_male" ? 1 : shadowingMute === "mute_female" ? 2 : 0;
+  const shadowingLabel =
+    SHADOWING_STEPS.find((s) => s.mode === shadowingMute)?.label || "Tắt";
+
+  const extLabel = exportQuality === "wav_lossless" ? ".WAV" : ".MP3";
 
   return (
-    <section id="section-export" className="bg-white border border-slate-200 rounded-xl p-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-            02. Trình phát bản thu, đặt tên file & Xuất MP3 / WAV chất lượng cao
-          </h2>
-          <p className="text-sm text-slate-600 mt-1">
-            Nghe kiểm tra toàn bộ đoạn văn đã chuyển giọng nói, điều chỉnh tốc độ/cao độ trực tiếp trên trình duyệt (0 tốn Token) và tải file về máy.
-          </p>
-        </div>
+    <section className="relative siren-bronze-panel rounded-2xl px-4 sm:px-6 pt-7 pb-5 mt-2">
+      <BronzeFiligreeCorners />
 
-        <div className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap shrink-0">
-          <span>24 kHz</span>
-          <span aria-hidden="true" className="mx-1.5">·</span>
-          <span>16-bit PCM</span>
-          <span aria-hidden="true" className="mx-1.5">·</span>
-          <span>MP3 320 kbps / WAV Lossless</span>
+      {/* Ornate Arched Top Plaque straddling the bronze border (exact match to mockup) */}
+      <div className="absolute -top-4 left-1/2 -translate-x-1/2 z-20">
+        <div className="px-6 py-1 rounded-full bg-gradient-to-b from-[#172834] to-[#0A1722] border border-[#D4AF37]/65 shadow-[0_4px_18px_rgba(0,0,0,0.6)]">
+          <span className="font-crest text-xs sm:text-[13px] font-semibold tracking-[0.14em] text-[#F5E7C8] uppercase whitespace-nowrap">
+            Bàn Trộn Âm Thanh Master
+          </span>
         </div>
       </div>
 
-      {/* Master Waveform Player */}
-      <div className="mt-6 bg-slate-900 text-white rounded-xl p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <button
-              type="button"
-              onClick={onTogglePlayMaster}
-              disabled={!hasMasterAudio}
-              className="w-12 h-12 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white flex items-center justify-center transition-colors disabled:opacity-40 cursor-pointer shrink-0"
-              title={isPlayingMaster ? "Tạm dừng" : "Phát bản thu tổng"}
-            >
-              {isPlayingMaster ? (
-                <Pause className="w-5 h-5 fill-current" />
-              ) : (
-                <Play className="w-5 h-5 fill-current ml-0.5" />
-              )}
-            </button>
+      {/* Hidden HTML Audio Element */}
+      {masterAudioUrl && (
+        <audio
+          ref={audioRef}
+          src={masterAudioUrl}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => {
+            setIsPlaying(false);
+            setCurrentTime(0);
+            onPlaybackTimeUpdate?.(0);
+          }}
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDuration(d);
+          }}
+          onTimeUpdate={(e) => {
+            const t = e.currentTarget.currentTime;
+            setCurrentTime(t);
+            onPlaybackTimeUpdate?.(t);
+          }}
+        />
+      )}
 
-            <div>
-              <div className="text-sm font-semibold text-white">
-                {hasMasterAudio ? previewFileName : "Chưa kết xuất bản thu tổng"}
-              </div>
-              <div className="flex items-center gap-2 text-xs text-slate-300 font-mono tabular-nums mt-0.5">
-                <span>{formatTimecode(currentTimeSec)}</span>
-                <span aria-hidden="true">/</span>
-                <span>{formatTimecode(durationSec)}</span>
-                <span aria-hidden="true">·</span>
-                <span>Tốc độ tổng {globalSpeed.toFixed(2)}x</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Cao độ {globalPitch > 0 ? `+${globalPitch}` : globalPitch} st
+      <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+        {/* Left: Glowing Siren Play Orb + Tabular Timecode */}
+        <div className="lg:col-span-2 flex lg:flex-col items-center justify-center gap-3">
+          <button
+            type="button"
+            disabled={!hasAudio || isProcessingDsp}
+            onClick={togglePlay}
+            aria-label={isPlaying ? "Tạm dừng" : "Phát bản thu"}
+            className="siren-play-orb relative w-16 h-16 rounded-full flex items-center justify-center text-cyan-100 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {/* Outer subtle bioluminescent ring */}
+            <span
+              className={`pointer-events-none absolute -inset-1.5 rounded-full border border-cyan-400/25 ${
+                isPlaying ? "animate-pulse border-emerald-400/55" : ""
+              }`}
+            />
+            {isProcessingDsp ? (
+              <Loader2 className="w-6 h-6 animate-spin text-cyan-200" />
+            ) : isPlaying ? (
+              <Pause className="w-6 h-6 fill-current" />
+            ) : (
+              <Play className="w-6 h-6 fill-current ml-0.5" />
+            )}
+          </button>
+
+          <div className="text-center">
+            <div className="font-mono text-xs sm:text-[13px] text-cyan-100 tabular-nums">
+              <span>{formatTimecode(currentTime)}</span>
+              <span className="text-slate-500"> / {formatTimecode(duration)}</span>
+            </div>
+            {isProcessingDsp && (
+              <div className="text-[10px] text-emerald-300 mt-0.5">Đang xử lý DSP...</div>
+            )}
+          </div>
+        </div>
+
+        {/* Center: Emerald-to-Amethyst Interactive Waveform + 4 DSP Sliders + Acoustic Presets */}
+        <div className="lg:col-span-7 space-y-3.5">
+          {/* Interactive Symmetric Bioluminescent Waveform Scrubber */}
+          <div
+            onClick={handleSeek}
+            role="slider"
+            aria-label="Thanh tua sóng âm thanh"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(currentTime)}
+            tabIndex={0}
+            className={`relative h-16 rounded-xl bg-[#05101A]/90 border border-cyan-500/25 px-3 flex items-center overflow-hidden select-none ${
+              hasAudio ? "cursor-pointer hover:border-cyan-400/45" : "opacity-60"
+            }`}
+          >
+            {/* Center axis line */}
+            <div className="absolute left-0 right-0 top-1/2 h-px bg-cyan-400/15" />
+
+            {/* Symmetric spectrum bars */}
+            <div className="w-full h-12 flex items-center justify-between gap-[2px]">
+              {displayPeaks.map((peak, i) => {
+                const posRatio = i / Math.max(1, displayPeaks.length - 1);
+                const isPlayed = hasAudio && posRatio <= progressRatio;
+                // Smooth Emerald (#00FFB2) -> Cyan (#38BDF8) -> Amethyst (#C084FC) spectrum
+                const barColor =
+                  posRatio < 0.42
+                    ? isPlayed
+                      ? "#00FFB2"
+                      : "rgba(16, 185, 129, 0.48)"
+                    : posRatio < 0.62
+                    ? isPlayed
+                      ? "#38BDF8"
+                      : "rgba(56, 189, 248, 0.52)"
+                    : isPlayed
+                    ? "#C084FC"
+                    : "rgba(168, 85, 247, 0.52)";
+
+                const heightPct = Math.max(12, Math.round(peak * 100));
+                return (
+                  <span
+                    key={i}
+                    style={{
+                      height: `${heightPct}%`,
+                      backgroundColor: barColor,
+                      boxShadow: isPlayed ? `0 0 8px ${barColor}` : undefined,
+                    }}
+                    className="flex-1 rounded-full transition-colors duration-75"
+                  />
+                );
+              })}
+            </div>
+
+            {/* Luminous Playhead Cursor */}
+            {hasAudio && (
+              <div
+                style={{ left: `${progressRatio * 100}%` }}
+                className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_12px_#00FFB2]"
+              />
+            )}
+          </div>
+
+          {/* 4 DSP Controls in 4-column ergonomic grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {/* 1. Speed */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300">Tốc độ:</span>
+                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
+                  {globalSpeed.toFixed(2)}x
                 </span>
               </div>
+              <input
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.05}
+                value={globalSpeed}
+                onChange={(e) => onChangeGlobalSpeed(parseFloat(e.target.value))}
+                className="siren-slider w-full"
+              />
             </div>
-          </div>
 
-          {hasMasterAudio && (
-            <button
-              type="button"
-              onClick={onSaveSnapshotToHistory}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-100 bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Lưu bản chỉnh sửa này vào lịch sử</span>
-            </button>
-          )}
-        </div>
-
-        {/* Interactive Waveform Scrubber */}
-        <div
-          onClick={(e) => {
-            if (!hasMasterAudio) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-            onSeekMaster(ratio);
-          }}
-          className={`mt-5 h-16 bg-slate-800/90 rounded-lg px-3 py-2 flex items-center gap-1 ${
-            hasMasterAudio ? "cursor-pointer" : "opacity-50"
-          }`}
-          title={hasMasterAudio ? "Nhấp để tua đến vị trí bất kỳ" : "Hãy bấm Lồng tiếng & Ghép toàn bộ để nghe"}
-        >
-          {(waveformPeaks.length > 0 ? waveformPeaks : Array.from({ length: 64 }, () => 0.15)).map(
-            (peak, idx, arr) => {
-              const barRatio = idx / arr.length;
-              const isPassed = hasMasterAudio && barRatio <= progressRatio;
-              return (
-                <div
-                  key={idx}
-                  className={`flex-1 rounded-full transition-colors ${
-                    isPassed ? "bg-indigo-400" : "bg-slate-600 hover:bg-slate-500"
-                  }`}
-                  style={{ height: `${Math.max(14, Math.round(peak * 100))}%` }}
-                />
-              );
-            }
-          )}
-        </div>
-      </div>
-
-      {/* Global Speed, Pitch, Pause & File Naming / Format Controls */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
-        {/* Left 6 cols: Global DSP Speed, Pitch & Pause */}
-        <div className="lg:col-span-6 border border-slate-200 rounded-lg p-4 bg-slate-50/50 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-900">
-              Tinh chỉnh âm thanh tổng thể (Tốc độ · Cao độ · Nhịp nghỉ)
-            </h3>
-            <button
-              type="button"
-              onClick={() => {
-                onChangeGlobalSpeed(1.0);
-                onChangeGlobalPitch(0);
-                onChangePauseBetweenMs(350);
-              }}
-              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Về mặc định</span>
-            </button>
-          </div>
-
-          {/* Global Speed with presets */}
-          <div>
-            <div className="flex items-center justify-between text-xs text-slate-700 mb-1.5">
-              <span className="font-medium">Tốc độ nói tổng thể</span>
-              <div className="flex items-center gap-1">
-                {[0.75, 0.9, 1.0, 1.15, 1.25, 1.5].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => onChangeGlobalSpeed(preset)}
-                    className={`px-2 py-0.5 text-[11px] font-mono tabular-nums rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      Math.abs(globalSpeed - preset) < 0.02
-                        ? "bg-indigo-600 text-white font-semibold"
-                        : "bg-white border border-slate-200 text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    {preset}x
-                  </button>
-                ))}
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0.5}
-              max={2.0}
-              step={0.05}
-              value={globalSpeed}
-              onChange={(e) => onChangeGlobalSpeed(parseFloat(e.target.value))}
-              className="w-full accent-indigo-600 cursor-pointer"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Global Pitch */}
-            <div>
-              <div className="flex items-center justify-between text-xs text-slate-700 mb-1">
-                <span className="font-medium">Cao độ tổng (Pitch)</span>
-                <span className="font-mono tabular-nums font-semibold text-indigo-700">
-                  {globalPitch > 0 ? `+${globalPitch}` : globalPitch} bán âm
+            {/* 2. Pitch */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300">Cao độ:</span>
+                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
+                  {globalPitch > 0 ? `+${globalPitch}` : globalPitch} st
                 </span>
               </div>
               <input
@@ -227,112 +308,156 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
                 step={1}
                 value={globalPitch}
                 onChange={(e) => onChangeGlobalPitch(parseInt(e.target.value, 10))}
-                className="w-full accent-indigo-600 cursor-pointer"
+                className="siren-slider w-full"
               />
             </div>
 
-            {/* Pause between lines */}
-            <div>
-              <div className="flex items-center justify-between text-xs text-slate-700 mb-1">
-                <span className="font-medium">Khoảng nghỉ giữa câu</span>
-                <span className="font-mono tabular-nums font-semibold text-indigo-700">
-                  {pauseBetweenMs} ms
+            {/* 3. Pause between sentences (fully wired to Web Worker DSP!) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300 truncate">Nghỉ giữa câu:</span>
+                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
+                  {pauseBetweenMs}ms
                 </span>
               </div>
               <input
                 type="range"
-                min={100}
+                min={0}
                 max={1200}
                 step={50}
                 value={pauseBetweenMs}
                 onChange={(e) => onChangePauseBetweenMs(parseInt(e.target.value, 10))}
-                className="w-full accent-indigo-600 cursor-pointer"
+                className="siren-slider w-full"
+              />
+            </div>
+
+            {/* 4. Shadowing Mute Mode */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300 truncate">Luyện nói:</span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    shadowingMute === "off" ? "text-slate-300" : "text-amber-300"
+                  }`}
+                >
+                  {shadowingLabel}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={1}
+                value={shadowingSliderVal}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  onChangeShadowingMute(SHADOWING_STEPS[v]?.mode || "off");
+                }}
+                title="Tắt tiếng vai Nam hoặc vai Nữ để luyện nói Shadowing (tiết kiệm ~50% Token)"
+                className="siren-slider w-full"
               />
             </div>
           </div>
+
+          {/* 0-Token Web Audio Acoustic Studio Preset Strip */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 mr-1">
+              <Wand2 className="w-3 h-3 text-emerald-300" />
+              Âm học (0 Token):
+            </span>
+            {ACOUSTIC_PRESETS.map((preset) => {
+              const active = acousticPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onChangeAcousticPreset(preset.id)}
+                  title={preset.description}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                    active
+                      ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                      : "bg-[#061420] border-slate-700/70 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {preset.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Right 6 cols: Custom Filename, Format Selector (MP3 / WAV), and Download CTA */}
-        <div className="lg:col-span-6 border border-slate-200 rounded-lg p-4 bg-slate-50/50 flex flex-col justify-between gap-4">
-          <div className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-900 mb-1.5">
-                Đặt tên file âm thanh tải về
-              </label>
-              <div className="flex items-center">
-                <input
-                  type="text"
-                  value={customFileName}
-                  onChange={(e) => onChangeCustomFileName(e.target.value)}
-                  placeholder="nhap-ten-file-cua-ban"
-                  className="flex-1 px-3.5 py-2 text-sm font-medium text-slate-900 bg-white border border-slate-200 rounded-l-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                />
-                <span className="px-3 py-2 text-sm font-mono font-semibold text-slate-600 bg-slate-100 border border-l-0 border-slate-200 rounded-r-lg select-none">
-                  .{exportFormat}
-                </span>
-              </div>
-            </div>
+        {/* Right: Filename + Quality Format + Save / SRT / Single Master Download */}
+        <div className="lg:col-span-3 space-y-2">
+          <input
+            type="text"
+            aria-label="Tên tệp âm thanh xuất ra"
+            value={fileName}
+            onChange={(e) => onChangeFileName(e.target.value)}
+            placeholder="chuyen-tau-dem-mua-thu"
+            className="w-full px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+          />
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-900 mb-1.5">
-                Định dạng & Chất lượng xuất file
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onChangeExportFormat("mp3", 320)}
-                  className={`px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
-                    exportFormat === "mp3" && mp3Kbps === 320
-                      ? "bg-indigo-50/80 border-indigo-600 text-indigo-950"
-                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="text-xs font-semibold whitespace-nowrap">MP3 · 320 kbps</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Chất lượng cao nhất</div>
-                </button>
+          <select
+            aria-label="Chọn định dạng và chất lượng xuất file"
+            value={exportQuality}
+            onChange={(e) => onChangeExportQuality(e.target.value as ExportQualityKey)}
+            className="w-full px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs font-medium text-slate-200 focus:outline-none focus:border-emerald-400 cursor-pointer"
+          >
+            <option value="mp3_320" className="bg-[#081622]">
+              MP3 · 320 kbps (Cao cấp)
+            </option>
+            <option value="mp3_192" className="bg-[#081622]">
+              MP3 · 192 kbps (Chuẩn nhẹ)
+            </option>
+            <option value="wav_lossless" className="bg-[#081622]">
+              WAV · 24kHz (Lossless gốc)
+            </option>
+          </select>
 
-                <button
-                  type="button"
-                  onClick={() => onChangeExportFormat("mp3", 192)}
-                  className={`px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
-                    exportFormat === "mp3" && mp3Kbps === 192
-                      ? "bg-indigo-50/80 border-indigo-600 text-indigo-950"
-                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="text-xs font-semibold whitespace-nowrap">MP3 · 192 kbps</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Dung lượng tối ưu</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onChangeExportFormat("wav", 384)}
-                  className={`px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
-                    exportFormat === "wav"
-                      ? "bg-indigo-50/80 border-indigo-600 text-indigo-950"
-                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="text-xs font-semibold whitespace-nowrap">WAV · Lossless</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">24 kHz 16-bit PCM</div>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-2 flex items-center justify-between gap-3">
-            <div className="text-xs text-slate-500 truncate">
-              File xuất: <span className="font-mono font-medium text-slate-800">{previewFileName}</span>
-            </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!hasAudio || isProcessingDsp}
+              onClick={onSaveToHistory}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#091D2C] hover:bg-[#102C42] border border-slate-600/60 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {savedJustNow ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  Đã lưu
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5 text-cyan-300" />
+                  Lưu
+                </>
+              )}
+            </button>
 
             <button
               type="button"
-              onClick={onDownloadMaster}
-              disabled={!hasMasterAudio}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
+              disabled={!hasSubtitles}
+              onClick={onDownloadSrt}
+              title="Tải phụ đề đồng bộ thời gian (.SRT)"
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-[#091D2C] hover:bg-[#102C42] border border-slate-600/60 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4" />
-              <span>Tải về máy (.{exportFormat.toUpperCase()})</span>
+              <Subtitles className="w-3.5 h-3.5" />
+              SRT
+            </button>
+
+            {/* Single Master Download CTA */}
+            <button
+              type="button"
+              disabled={!hasAudio || isExporting || isProcessingDsp}
+              onClick={onDownloadMaster}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-[#134E5E] to-[#1D6F72] hover:from-[#176174] hover:to-[#228588] border border-cyan-300/40 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {isExporting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              Tải ({extLabel})
             </button>
           </div>
         </div>
