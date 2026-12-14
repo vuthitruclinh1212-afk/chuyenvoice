@@ -177,7 +177,7 @@ export default function App() {
   // Master Console DSP & Export Settings (all 0-token local!)
   const [globalSpeed, setGlobalSpeed] = useState<number>(1.0);
   const [globalPitch, setGlobalPitch] = useState<number>(0);
-  const [pauseBetweenMs, setPauseBetweenMs] = useState<number>(350);
+  const [pauseBetweenMs, setPauseBetweenMs] = useState<number>(0);
   const [shadowingMute, setShadowingMute] = useState<ShadowingMuteMode>("off");
   const [acousticPreset, setAcousticPreset] = useState<AcousticPresetId>("clean_studio");
   const [exportQuality, setExportQuality] = useState<ExportQualityKey>("mp3_320");

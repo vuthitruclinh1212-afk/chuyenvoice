@@ -64,23 +64,25 @@ export function decodeWavBufferToPcm(buffer: ArrayBuffer): DecodedWavPcm {
 }
 
 /**
- * Adjusts natural inter-sentence silence valleys inside a single-call PCM stream
- * so `pauseBetweenMs` works audibly even when the entire script was synthesized in 1 API call!
- * - `deltaPauseMs` > 0 inserts clean extra breathing room at detected natural pauses (>= 240ms quiet valleys).
+ * Extends ONLY true full-sentence/turn silence valleys (>= 420ms of pure silence, rms < 0.003)
+ * with smooth 12ms cosine fade-out / fade-in transitions.
+ * Never touches short comma pauses or natural breath sounds (~150-300ms), eliminating any
+ * weird pauses or digital click/pop artifacts at commas!
  */
 export function adjustNaturalSentencePauses(
   samples: Int16Array,
   sampleRate: number,
   extraPauseMs: number
 ): Int16Array {
-  if (extraPauseMs <= 20 || samples.length < sampleRate * 0.8) {
+  if (extraPauseMs <= 20 || samples.length < sampleRate * 1.0) {
     return samples;
   }
 
   const frameSize = Math.floor(sampleRate * 0.02); // 20ms analysis frames
-  const minQuietFrames = 11; // >= 220ms silence valley indicates a sentence/turn pause
-  const rmsThreshold = 0.012; // ~ -38 dBFS
+  const minQuietFrames = 21; // >= 420ms true sentence/turn boundary (never matches ~150-280ms commas!)
+  const rmsThreshold = 0.003; // Pure quiet floor (~ -50 dBFS), never cuts through breath sounds
   const extraSamples = Math.floor((extraPauseMs / 1000) * sampleRate);
+  const fadeSamples = Math.min(Math.floor(sampleRate * 0.012), frameSize); // 12ms click-free fade
 
   const frameCount = Math.floor(samples.length / frameSize);
   const insertPoints: number[] = [];
@@ -99,8 +101,8 @@ export function adjustNaturalSentencePauses(
     } else {
       if (quietRunStart !== -1) {
         const quietLen = f - quietRunStart;
-        // Skip leading silence at very start of track
-        if (quietRunStart > 3 && quietLen >= minQuietFrames) {
+        // Skip leading/trailing silence and short comma pauses
+        if (quietRunStart > 5 && f < frameCount - 5 && quietLen >= minQuietFrames) {
           const midFrame = quietRunStart + Math.floor(quietLen / 2);
           insertPoints.push(midFrame * frameSize);
         }
@@ -122,11 +124,29 @@ export function adjustNaturalSentencePauses(
     const segLen = pt - srcCursor;
     if (segLen > 0) {
       output.set(samples.subarray(srcCursor, pt), dstCursor);
+      // Smooth 12ms fade-out into the inserted pause (prevents zero-crossing click)
+      const fadeOutLen = Math.min(fadeSamples, segLen);
+      for (let k = 0; k < fadeOutLen; k++) {
+        const idx = dstCursor + segLen - fadeOutLen + k;
+        const gain = 0.5 * (1 + Math.cos((Math.PI * (k + 1)) / fadeOutLen));
+        output[idx] = Math.round(output[idx] * gain);
+      }
       dstCursor += segLen;
     }
-    // Insert clean zeros (silence)
+
     dstCursor += extraSamples;
     srcCursor = pt;
+
+    // Apply smooth 12ms fade-in on the start of the next copied segment
+    const nextFadeLen = Math.min(fadeSamples, samples.length - srcCursor);
+    if (nextFadeLen > 0) {
+      for (let k = 0; k < nextFadeLen; k++) {
+        const gain = 0.5 * (1 - Math.cos((Math.PI * k) / nextFadeLen));
+        output[dstCursor + k] = Math.round(samples[srcCursor + k] * gain);
+      }
+      dstCursor += nextFadeLen;
+      srcCursor += nextFadeLen;
+    }
   }
 
   if (srcCursor < samples.length) {

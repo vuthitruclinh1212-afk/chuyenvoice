@@ -317,7 +317,7 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-300 truncate">Nghỉ giữa câu:</span>
                 <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                  {pauseBetweenMs}ms
+                  {pauseBetweenMs === 0 ? "Tự nhiên" : `+${pauseBetweenMs}ms`}
                 </span>
               </div>
               <input
