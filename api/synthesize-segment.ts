@@ -5,7 +5,6 @@ type VoiceId = (typeof VALID_VOICES)[number];
 
 /**
  * Case-insensitive lookup for the Gemini API key in process.env.
- * Supports GEMINI_API_KEY, Gemini_API_Key, gemini_api_key, GOOGLE_API_KEY, VITE_GEMINI_API_KEY, etc.
  */
 function resolveGeminiApiKey(): string | undefined {
   const directCandidates = [
@@ -60,109 +59,296 @@ function setCachedTts(key: string, audioBase64: string) {
 }
 
 const FEMALE_HINTS = [
+  "nữ", "nu", "female", "giọng nữ", "vai nữ",
   "lan", "mai", "hương", "huong", "linh", "thảo", "thao", "hà", "ha", "ngọc", "ngoc",
   "trang", "vy", "yến", "yen", "nhung", "hạnh", "hanh", "nga", "thúy", "thuy", "ân",
-  "cô", "bà", "chị", "em gái", "mẹ", "nàng", "nữ",
+  "cô", "bà", "chị", "em gái", "mẹ", "nàng",
   "elena", "sarah", "emma", "olivia", "sophia", "anna", "alice", "mary", "lisa", "jessica", "rachel", "claire", "woman", "girl", "mother", "sister",
   "苏晴", "小雨", "芳", "娜", "敏", "静", "丽", "淑", "婷", "晴", "雪", "女", "姐", "妈", "姑娘", "女士", "小姐"
 ];
 
 const MALE_HINTS = [
-  "minh", "nam", "hoàng", "hoang", "hùng", "hung", "tuấn", "tuan", "dũng", "dung",
+  "nam", "male", "giọng nam", "vai nam",
+  "minh", "hoàng", "hoang", "hùng", "hung", "tuấn", "tuan", "dũng", "dung",
   "hải", "hai", "long", "khang", "bảo", "bao", "quân", "quan", "đức", "duc", "thắng",
   "anh", "ông", "chú", "bác", "cậu", "cha", "bố", "chàng",
   "alex", "david", "john", "michael", "james", "robert", "william", "daniel", "mark", "paul", "kevin", "man", "boy", "father", "brother",
   "林峰", "陈伟", "张", "伟", "强", "磊", "军", "勇", "杰", "峰", "浩", "男", "哥", "爸", "先生"
 ];
 
-function inferGenderLocal(speakerName: string, textSample: string): "male" | "female" {
+const SILENCE_TAG_REGEX = /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
+
+function inferGenderLocal(speakerName: string, textSample: string, defaultGender: "male" | "female"): "male" | "female" {
   const lowerName = speakerName.toLowerCase().trim();
+  if (/^(nữ|nu|female|vai nữ|giọng nữ)$/i.test(lowerName)) return "female";
+  if (/^(nam|male|vai nam|giọng nam)$/i.test(lowerName)) return "male";
+
   for (const kw of FEMALE_HINTS) {
-    if (lowerName.includes(kw)) return "female";
+    if (lowerName === kw || lowerName.includes(kw)) return "female";
   }
   for (const kw of MALE_HINTS) {
-    if (lowerName.includes(kw)) return "male";
+    if (lowerName === kw || lowerName.includes(kw)) return "male";
   }
   const lowerText = textSample.toLowerCase();
   if (/\b(em|cô|chị|nàng|she|her|她)\b/.test(lowerText) && !/\b(anh|ông|he|him|他)\b/.test(lowerText)) {
     return "female";
   }
-  return "male";
+  return defaultGender;
+}
+
+function detectTitleLine(
+  line: string,
+  lineIndex: number,
+  totalLines: number
+): { isTitle: boolean; cleanTitle: string } {
+  const trimmed = line.trim();
+  if (!trimmed) return { isTitle: false, cleanTitle: "" };
+
+  const explicitTagMatch = trimmed.match(
+    /^(?:\[(?:tựa đề|tua de|tiêu đề|tieu de|title)\]|#{1,3}|(?:tựa đề|tua de|tiêu đề|tieu de|title)\s*[:：])\s*(.+)$/i
+  );
+  if (explicitTagMatch) {
+    return { isTitle: true, cleanTitle: explicitTagMatch[1].trim() };
+  }
+
+  const chapterMatch = trimmed.match(
+    /^(?:chương|phần|tập|bài|mục|chapter|part|episode|section|第[一二三四五六七八九十百0-9]+[章回节部])\b.*$/i
+  );
+  if (chapterMatch && trimmed.length <= 120) {
+    return { isTitle: true, cleanTitle: trimmed };
+  }
+
+  if (lineIndex === 0 && totalLines > 1 && trimmed.length <= 95) {
+    const looksLikeSpeakerLine = /^(\[?[A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,24}\]?)\s*[:：]\s*.+$/.test(trimmed);
+    const endsWithDialoguePunct = /[,;]$/.test(trimmed);
+    if (!looksLikeSpeakerLine && !endsWithDialoguePunct) {
+      return { isTitle: true, cleanTitle: trimmed };
+    }
+  }
+
+  return { isTitle: false, cleanTitle: trimmed };
 }
 
 interface ParsedTurn {
   speakerTag: "Nam" | "Nu";
   cleanText: string;
+  isTitle?: boolean;
 }
 
+type TimelinePiece =
+  | { type: "silence"; seconds: number }
+  | { type: "speech"; turns: ParsedTurn[]; hasBothGenders: boolean; singleGender: "male" | "female" };
+
 /**
- * Lightweight zero-token local parser that groups full text into Male ("Nam") and Female ("Nu")
- * turns so the entire script is synthesized in ONE SINGLE TTS API call.
+ * Splits raw text into speech chunks and exact silence blocks.
+ * If no [Nghỉ Xs] tags and no titlePauseSec > 0 exist, produces ONE single speech block (1 API call total!).
  */
-function buildCompactMultiSpeakerTurns(rawText: string): {
-  turns: ParsedTurn[];
-  hasBothGenders: boolean;
-  singleGender: "male" | "female";
-} {
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+function buildTimelinePieces(
+  rawText: string,
+  options: {
+    detectTitle: boolean;
+    titleGender: "male" | "female";
+    titlePauseSec: number;
+    defaultNarratorGender: "male" | "female";
+  }
+): TimelinePiece[] {
+  const { detectTitle, titleGender, titlePauseSec, defaultNarratorGender } = options;
 
-  const speakerGenderCache = new Map<string, "male" | "female">();
-  const speakerRegex = /^([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
+  // Step 1: Pre-process lines to expand title pause tags if detectTitle && titlePauseSec > 0
+  const rawLines = rawText.split(/\r?\n/);
+  const nonEmptyLines = rawLines.map((l) => l.trim()).filter(Boolean);
+  let nonEmptyIdx = 0;
 
-  const rawTurns: ParsedTurn[] = [];
-  let hasMale = false;
-  let hasFemale = false;
+  const processedLines: string[] = [];
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
 
-  for (const line of lines) {
-    const match = line.match(speakerRegex);
-    let gender: "male" | "female" = "male";
-    let spoken = line;
-
-    if (match) {
-      const name = match[1].trim();
-      spoken = match[3].trim();
-      const isNarrator = /^(người dẫn chuyện|dẫn chuyện|narrator|旁白)$/i.test(name);
-      if (isNarrator) {
-        gender = "male";
-      } else {
-        const key = name.toLowerCase();
-        if (!speakerGenderCache.has(key)) {
-          speakerGenderCache.set(key, inferGenderLocal(name, spoken));
+    const withoutSilence = trimmed.replace(new RegExp(SILENCE_TAG_REGEX.source, "gi"), "").trim();
+    if (detectTitle && withoutSilence) {
+      const titleCheck = detectTitleLine(withoutSilence, nonEmptyIdx, nonEmptyLines.length);
+      if (titleCheck.isTitle) {
+        // Normalize explicit [Tựa đề] marker so downstream chunk parser recognizes it cleanly
+        const normalizedTitleLine = `[Tựa đề] ${titleCheck.cleanTitle}`;
+        // Preserve any explicit silence tags that might have been on the same line
+        processedLines.push(normalizedTitleLine);
+        if (titlePauseSec > 0) {
+          processedLines.push(`[Nghỉ ${titlePauseSec}s]`);
         }
-        gender = speakerGenderCache.get(key)!;
+        nonEmptyIdx++;
+        continue;
       }
     }
 
-    // Remove stage directions in parentheses like "(trầm ấm)" so they aren't spoken aloud
-    spoken = spoken
-      .replace(/[(\[（][^)\]）]{1,35}[)\]）]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
+    processedLines.push(trimmed);
+    nonEmptyIdx++;
+  }
 
-    if (!spoken) continue;
+  const normalizedScript = processedLines.join("\n");
 
-    if (gender === "female") hasFemale = true;
-    else hasMale = true;
+  // Step 2: Tokenize script into alternating text chunks and explicit silence blocks
+  const pieces: TimelinePiece[] = [];
+  const regex = new RegExp(SILENCE_TAG_REGEX.source, "gi");
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
 
-    const tag: "Nam" | "Nu" = gender === "female" ? "Nu" : "Nam";
+  const speakerGenderCache = new Map<string, "male" | "female">();
+  const speakerRegex = /^\[?([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)\]?(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
 
-    // Merge consecutive lines of the same gender to minimize part count & token overhead
-    const prev = rawTurns[rawTurns.length - 1];
-    if (prev && prev.speakerTag === tag) {
-      prev.cleanText += " " + spoken;
-    } else {
-      rawTurns.push({ speakerTag: tag, cleanText: spoken });
+  const pushSpeechChunk = (chunkText: string) => {
+    const lines = chunkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    const turns: ParsedTurn[] = [];
+    let hasMale = false;
+    let hasFemale = false;
+
+    for (const line of lines) {
+      let gender: "male" | "female" = defaultNarratorGender;
+      let spoken = line;
+      let isTitle = false;
+
+      const explicitTitleMatch = line.match(/^\[Tựa đề\]\s*(.+)$/i);
+      if (explicitTitleMatch) {
+        isTitle = true;
+        gender = titleGender;
+        spoken = explicitTitleMatch[1].trim();
+      } else {
+        const spMatch = line.match(speakerRegex);
+        if (spMatch) {
+          const name = spMatch[1].trim();
+          spoken = spMatch[3].trim();
+          const isNarrator = /^(người dẫn chuyện|dẫn chuyện|narrator|旁白)$/i.test(name);
+          if (isNarrator) {
+            gender = defaultNarratorGender;
+          } else {
+            const key = name.toLowerCase();
+            if (!speakerGenderCache.has(key)) {
+              speakerGenderCache.set(key, inferGenderLocal(name, spoken, defaultNarratorGender));
+            }
+            gender = speakerGenderCache.get(key)!;
+          }
+        }
+      }
+
+      // Remove stage directions in parentheses like "(trầm ấm)"
+      spoken = spoken
+        .replace(/[(\[（][^)\]）]{1,35}[)\]）]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (!spoken) continue;
+
+      if (gender === "female") hasFemale = true;
+      else hasMale = true;
+
+      const tag: "Nam" | "Nu" = gender === "female" ? "Nu" : "Nam";
+
+      // Merge consecutive turns of the same gender & non-title status to keep parts ultra compact
+      const prev = turns[turns.length - 1];
+      if (prev && prev.speakerTag === tag && !prev.isTitle && !isTitle) {
+        prev.cleanText += " " + spoken;
+      } else {
+        turns.push({ speakerTag: tag, cleanText: spoken, isTitle });
+      }
     }
+
+    if (turns.length > 0) {
+      pieces.push({
+        type: "speech",
+        turns,
+        hasBothGenders: hasMale && hasFemale,
+        singleGender: hasFemale && !hasMale ? "female" : "male",
+      });
+    }
+  };
+
+  while ((match = regex.exec(normalizedScript)) !== null) {
+    const beforeText = normalizedScript.slice(lastIndex, match.index);
+    pushSpeechChunk(beforeText);
+
+    const rawSec = parseFloat(match[1].replace(",", "."));
+    const clampedSec = Math.min(60, Math.max(0.2, Number.isFinite(rawSec) ? rawSec : 2));
+    // Merge adjacent silence blocks
+    const prevPiece = pieces[pieces.length - 1];
+    if (prevPiece && prevPiece.type === "silence") {
+      prevPiece.seconds = Math.min(60, prevPiece.seconds + clampedSec);
+    } else {
+      pieces.push({ type: "silence", seconds: clampedSec });
+    }
+
+    lastIndex = match.index + match[0].length;
+  }
+
+  const remainingText = normalizedScript.slice(lastIndex);
+  pushSpeechChunk(remainingText);
+
+  return pieces;
+}
+
+/**
+ * Extracts raw 16-bit mono PCM payload and sample rate from a base64 WAV returned by Gemini 3.8 TTS.
+ */
+function extractPcmFromWavBase64(base64Wav: string): { pcm: Buffer; sampleRate: number } {
+  const buf = Buffer.from(base64Wav, "base64");
+  let sampleRate = 24000;
+  let dataOffset = 44;
+  let dataLength = Math.max(0, buf.length - 44);
+
+  if (buf.length >= 44 && buf.toString("ascii", 0, 4) === "RIFF") {
+    let offset = 12;
+    while (offset + 8 <= buf.length) {
+      const id = buf.toString("ascii", offset, offset + 4);
+      const size = buf.readUInt32LE(offset + 4);
+      if (id === "fmt ") {
+        sampleRate = buf.readUInt32LE(offset + 12) || 24000;
+      } else if (id === "data") {
+        dataOffset = offset + 8;
+        dataLength = Math.min(size, buf.length - dataOffset);
+        break;
+      }
+      offset += 8 + size + (size % 2);
+    }
+  } else {
+    dataOffset = 0;
+    dataLength = buf.length;
   }
 
   return {
-    turns: rawTurns,
-    hasBothGenders: hasMale && hasFemale,
-    singleGender: hasFemale && !hasMale ? "female" : "male",
+    pcm: buf.subarray(dataOffset, dataOffset + dataLength),
+    sampleRate,
   };
+}
+
+/**
+ * Wraps concatenated 16-bit mono PCM buffers into a standard RIFF WAV Base64 string.
+ */
+function wrapPcmBuffersToWavBase64(pcmBuffers: Buffer[], sampleRate = 24000): string {
+  const totalDataBytes = pcmBuffers.reduce((sum, b) => sum + b.length, 0);
+  const header = Buffer.alloc(44);
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + totalDataBytes, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(totalDataBytes, 40);
+
+  return Buffer.concat([header, ...pcmBuffers]).toString("base64");
 }
 
 function sleep(ms: number): Promise<void> {
@@ -220,6 +406,133 @@ function formatCleanTtsError(error: any): { status: number; message: string } {
   };
 }
 
+async function synthesizeSpeechPiece(
+  ttsAi: GoogleGenAI,
+  piece: Extract<TimelinePiece, { type: "speech" }>,
+  config: {
+    mode: "auto_multi" | "single";
+    chosenMale: VoiceId;
+    chosenFemale: VoiceId;
+    chosenSingle: VoiceId;
+    compactStyle: string;
+  }
+): Promise<string> {
+  const { mode, chosenMale, chosenFemale, chosenSingle, compactStyle } = config;
+  const useMultiSpeaker = mode === "auto_multi" && piece.hasBothGenders && piece.turns.length > 1;
+
+  let base64Audio: string | undefined;
+  let lastErr: any = null;
+
+  if (useMultiSpeaker) {
+    const multiParts = piece.turns.map((t) => ({
+      text: `${t.speakerTag}: ${t.cleanText}`,
+      speechMetadata: {
+        speaker: t.speakerTag,
+        style: t.isTitle ? `Clear studio title announcement, ${compactStyle}` : compactStyle,
+      },
+    }));
+
+    const modelsToTry = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+    for (let i = 0; i < modelsToTry.length; i++) {
+      if (i > 0) await sleep(1400);
+      try {
+        const response = await withTimeout(
+          ttsAi.models.generateContent({
+            model: modelsToTry[i],
+            contents: [{ role: "user", parts: multiParts }],
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                multiSpeakerVoiceConfig: {
+                  speakerVoiceConfigs: [
+                    {
+                      speaker: "Nam",
+                      voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenMale } },
+                    },
+                    {
+                      speaker: "Nu",
+                      voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenFemale } },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          35000,
+          "Multi-speaker TTS timeout"
+        );
+        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) break;
+      } catch (err: any) {
+        lastErr = err;
+      }
+    }
+  }
+
+  if (!base64Audio) {
+    const cleanFullText = piece.turns.map((t) => t.cleanText).join(" ");
+    const isSingleTitleOnly = piece.turns.length === 1 && Boolean(piece.turns[0].isTitle);
+    const activeVoice: VoiceId =
+      mode === "single"
+        ? chosenSingle
+        : piece.singleGender === "female"
+        ? chosenFemale
+        : chosenMale;
+
+    const singleAttempts = [
+      { model: "gemini-3.8-flash-lite-tts", wait: 0 },
+      { model: "gemini-3.8-flash-tts", wait: 1400 },
+      { model: "gemini-3.8-flash-lite-tts", wait: 2800 },
+    ];
+
+    for (const attempt of singleAttempts) {
+      if (attempt.wait > 0) await sleep(attempt.wait);
+      try {
+        const response = await withTimeout(
+          ttsAi.models.generateContent({
+            model: attempt.model,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: cleanFullText,
+                    speechMetadata: {
+                      style: isSingleTitleOnly
+                        ? `Clear studio title announcement, ${compactStyle}`
+                        : compactStyle,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: activeVoice },
+                },
+              },
+            },
+          }),
+          35000,
+          "Single-speaker TTS timeout"
+        );
+        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) break;
+      } catch (err: any) {
+        lastErr = err;
+      }
+    }
+  }
+
+  if (!base64Audio) {
+    throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh.");
+  }
+
+  return base64Audio;
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method && req.method !== "POST") {
     return res.status(405).json({ error: "Method Not Allowed" });
@@ -242,6 +555,10 @@ export default async function handler(req: any, res: any) {
       femaleVoice = "Kore",
       singleVoice = "Kore",
       stylePrompt = "Natural, clear, expressive",
+      detectTitle = true,
+      titleGender = "male",
+      titlePauseSec = 0,
+      defaultNarratorGender = "male",
     } = body;
 
     if (!text || typeof text !== "string" || !text.trim()) {
@@ -251,11 +568,13 @@ export default async function handler(req: any, res: any) {
     const chosenMale: VoiceId = VALID_VOICES.includes(maleVoice) ? maleVoice : "Charon";
     const chosenFemale: VoiceId = VALID_VOICES.includes(femaleVoice) ? femaleVoice : "Kore";
     const chosenSingle: VoiceId = VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
+    const safeTitleGender: "male" | "female" = titleGender === "female" ? "female" : "male";
+    const safeDefaultGender: "male" | "female" = defaultNarratorGender === "female" ? "female" : "male";
+    const safeTitlePauseSec = Math.min(15, Math.max(0, Number(titlePauseSec) || 0));
 
-    // Ultra-compact style string (< 8 words) to save maximum input tokens
     const compactStyle = String(stylePrompt || "Natural expressive").slice(0, 60);
 
-    const cacheKey = `${mode}|${chosenMale}|${chosenFemale}|${chosenSingle}|${compactStyle}|${text.trim()}`;
+    const cacheKey = `${mode}|${chosenMale}|${chosenFemale}|${chosenSingle}|${compactStyle}|${detectTitle}|${safeTitleGender}|${safeTitlePauseSec}|${safeDefaultGender}|${text.trim()}`;
     const cachedAudio = getCachedTts(cacheKey);
     if (cachedAudio) {
       return res.status(200).json({
@@ -263,6 +582,17 @@ export default async function handler(req: any, res: any) {
         mimeType: "audio/wav",
         cached: true,
       });
+    }
+
+    const pieces = buildTimelinePieces(text, {
+      detectTitle: Boolean(detectTitle),
+      titleGender: safeTitleGender,
+      titlePauseSec: safeTitlePauseSec,
+      defaultNarratorGender: safeDefaultGender,
+    });
+
+    if (pieces.length === 0) {
+      return res.status(400).json({ error: "Văn bản không có nội dung hợp lệ để đọc." });
     }
 
     const ttsAi = new GoogleGenAI({
@@ -275,127 +605,58 @@ export default async function handler(req: any, res: any) {
       },
     });
 
-    const parsed = buildCompactMultiSpeakerTurns(text);
-    const useMultiSpeaker = mode === "auto_multi" && parsed.hasBothGenders && parsed.turns.length > 1;
+    // Fast path: 1 single speech piece with no silence tags => return WAV directly (1 API call!)
+    if (pieces.length === 1 && pieces[0].type === "speech") {
+      const singleWavBase64 = await synthesizeSpeechPiece(ttsAi, pieces[0], {
+        mode: mode === "single" ? "single" : "auto_multi",
+        chosenMale,
+        chosenFemale,
+        chosenSingle,
+        compactStyle,
+      });
 
-    let base64Audio: string | undefined;
-    let lastErr: any = null;
+      setCachedTts(cacheKey, singleWavBase64);
+      return res.status(200).json({
+        audioBase64: singleWavBase64,
+        mimeType: "audio/wav",
+        apiCallsUsed: 1,
+      });
+    }
 
-    if (useMultiSpeaker) {
-      // ONE single API call for the entire multi-speaker dialogue using multiSpeakerVoiceConfig
-      const multiParts = parsed.turns.map((t) => ({
-        text: `${t.speakerTag}: ${t.cleanText}`,
-        speechMetadata: {
-          speaker: t.speakerTag,
-          style: compactStyle,
-        },
-      }));
+    // Multi-piece path (exact PCM silence blocks spliced between synthesized speech chunks)
+    const pcmBuffers: Buffer[] = [];
+    let sampleRate = 24000;
+    let apiCallsUsed = 0;
 
-      const modelsToTry = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
-      for (let i = 0; i < modelsToTry.length; i++) {
-        if (i > 0) await sleep(1500);
-        try {
-          const response = await withTimeout(
-            ttsAi.models.generateContent({
-              model: modelsToTry[i],
-              contents: [{ role: "user", parts: multiParts }],
-              config: {
-                responseModalities: ["AUDIO"],
-                speechConfig: {
-                  multiSpeakerVoiceConfig: {
-                    speakerVoiceConfigs: [
-                      {
-                        speaker: "Nam",
-                        voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenMale } },
-                      },
-                      {
-                        speaker: "Nu",
-                        voiceConfig: { prebuiltVoiceConfig: { voiceName: chosenFemale } },
-                      },
-                    ],
-                  },
-                },
-              },
-            }),
-            35000,
-            "Multi-speaker TTS timeout"
-          );
-          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (base64Audio) break;
-        } catch (err: any) {
-          lastErr = err;
+    for (const piece of pieces) {
+      if (piece.type === "silence") {
+        const silentSamples = Math.round(piece.seconds * sampleRate);
+        pcmBuffers.push(Buffer.alloc(silentSamples * 2)); // 16-bit mono silence (zeros)
+      } else {
+        if (apiCallsUsed > 0) {
+          await sleep(700); // Gentle pacing between chunks
         }
+        const wavBase64 = await synthesizeSpeechPiece(ttsAi, piece, {
+          mode: mode === "single" ? "single" : "auto_multi",
+          chosenMale,
+          chosenFemale,
+          chosenSingle,
+          compactStyle,
+        });
+        apiCallsUsed++;
+        const extracted = extractPcmFromWavBase64(wavBase64);
+        sampleRate = extracted.sampleRate || 24000;
+        pcmBuffers.push(extracted.pcm);
       }
     }
 
-    // If single speaker mode (or fallback if multi-speaker call hit a temporary limit),
-    // synthesize the entire text in ONE single-speaker call
-    if (!base64Audio) {
-      const cleanFullText =
-        parsed.turns.length > 0
-          ? parsed.turns.map((t) => t.cleanText).join(" ")
-          : text.trim();
-
-      const activeVoice: VoiceId =
-        mode === "single"
-          ? chosenSingle
-          : parsed.singleGender === "female"
-          ? chosenFemale
-          : chosenMale;
-
-      const singleAttempts = [
-        { model: "gemini-3.8-flash-lite-tts", wait: 0 },
-        { model: "gemini-3.8-flash-tts", wait: 1500 },
-        { model: "gemini-3.8-flash-lite-tts", wait: 3000 },
-      ];
-
-      for (const attempt of singleAttempts) {
-        if (attempt.wait > 0) await sleep(attempt.wait);
-        try {
-          const response = await withTimeout(
-            ttsAi.models.generateContent({
-              model: attempt.model,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      text: cleanFullText,
-                      speechMetadata: { style: compactStyle },
-                    },
-                  ],
-                },
-              ],
-              config: {
-                responseModalities: ["AUDIO"],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: activeVoice },
-                  },
-                },
-              },
-            }),
-            35000,
-            "Single-speaker TTS timeout"
-          );
-          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (base64Audio) break;
-        } catch (err: any) {
-          lastErr = err;
-        }
-      }
-    }
-
-    if (!base64Audio) {
-      throw lastErr || new Error("Mô hình chưa trả về dữ liệu âm thanh.");
-    }
-
-    setCachedTts(cacheKey, base64Audio);
+    const finalWavBase64 = wrapPcmBuffersToWavBase64(pcmBuffers, sampleRate);
+    setCachedTts(cacheKey, finalWavBase64);
 
     return res.status(200).json({
-      audioBase64: base64Audio,
+      audioBase64: finalWavBase64,
       mimeType: "audio/wav",
-      modeUsed: useMultiSpeaker ? "multi_speaker_1_call" : "single_speaker_1_call",
+      apiCallsUsed,
     });
   } catch (error: any) {
     const formatted = formatCleanTtsError(error);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Wand2,
   Loader2,
@@ -7,6 +7,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Zap,
+  Clock,
+  Heading,
+  User,
 } from "lucide-react";
 import {
   AudioExportFormat,
@@ -29,7 +32,7 @@ import {
   renameHistoryRecord,
   saveHistoryRecord,
 } from "./utils/historyStorage";
-import { detectLineLanguage } from "./utils/scriptFallbackParser";
+import { detectLineLanguage, inspectScriptLive } from "./utils/scriptFallbackParser";
 import { MasterExportDeck } from "./components/MasterExportDeck";
 import { ConversionHistoryPanel } from "./components/ConversionHistoryPanel";
 
@@ -42,11 +45,18 @@ export default function App() {
   const [singleVoice, setSingleVoice] = useState<VoiceId>("Kore");
   const [selectedEmotion, setSelectedEmotion] = useState<string>(EMOTION_PRESETS[0].label);
 
+  // Title Detection, Default Gender & Custom Silence Insert State
+  const [detectTitle, setDetectTitle] = useState<boolean>(true);
+  const [titleGender, setTitleGender] = useState<"male" | "female">("male");
+  const [defaultNarratorGender, setDefaultNarratorGender] = useState<"male" | "female">("male");
+  const [titlePauseSec, setTitlePauseSec] = useState<number>(0);
+  const [customSilenceSec, setCustomSilenceSec] = useState<string>("15");
+
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // 2. Raw Synthesized WAV from 1-Call API + Real-Time Offline DSP (Speed & Pitch)
+  // 2. Raw Synthesized WAV from API + Real-Time Offline DSP (Speed & Pitch)
   const [rawSynthesizedWavBase64, setRawSynthesizedWavBase64] = useState<string | null>(null);
   const [customFileName, setCustomFileName] = useState<string>(SAMPLE_SCRIPTS[0].suggestedFileName);
   const [exportFormat, setExportFormat] = useState<AudioExportFormat>("mp3");
@@ -65,9 +75,16 @@ export default function App() {
   const [historyRecords, setHistoryRecords] = useState<HistoryAudioRecord[]>([]);
   const [playingHistoryId, setPlayingHistoryId] = useState<string | null>(null);
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const masterAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const masterBlobUrlRef = useRef<string | null>(null);
+
+  // Zero-token live inspection of titles, roles, silence tags, and expected API calls
+  const liveStats = useMemo(
+    () => inspectScriptLive(rawText, detectTitle, titlePauseSec),
+    [rawText, detectTitle, titlePauseSec]
+  );
 
   useEffect(() => {
     loadAllHistoryRecords().then((records) => {
@@ -126,6 +143,64 @@ export default function App() {
     setPlayingHistoryId(null);
   };
 
+  /**
+   * Inserts a tag (e.g. [Tựa đề], [Nam]:, [Nữ]:, or [Nghỉ 5s]) right at the textarea cursor position.
+   */
+  const insertMarkerAtCursor = (tagText: string, mode: "prefix_line" | "inline_block") => {
+    const el = textareaRef.current;
+    if (!el) {
+      setRawText((prev) => (prev ? `${prev}\n${tagText}` : tagText));
+      return;
+    }
+
+    const start = el.selectionStart ?? rawText.length;
+    const end = el.selectionEnd ?? rawText.length;
+    const selected = rawText.slice(start, end);
+
+    let nextValue = "";
+    let nextCursorPos = start;
+
+    if (mode === "inline_block") {
+      const needsLeadingNewline = start > 0 && rawText[start - 1] !== "\n";
+      const needsTrailingNewline = end < rawText.length && rawText[end] !== "\n";
+      const insertStr = `${needsLeadingNewline ? "\n" : ""}${tagText}${needsTrailingNewline ? "\n" : ""}`;
+      nextValue = rawText.slice(0, start) + insertStr + rawText.slice(end);
+      nextCursorPos = start + insertStr.length;
+    } else {
+      // Prefix the selected text or insert a new tagged line at cursor
+      if (selected.trim()) {
+        const prefixed = selected
+          .split(/\r?\n/)
+          .map((line) => (line.trim() ? `${tagText}${line.trim()}` : line))
+          .join("\n");
+        nextValue = rawText.slice(0, start) + prefixed + rawText.slice(end);
+        nextCursorPos = start + prefixed.length;
+      } else {
+        const atLineStart = start === 0 || rawText[start - 1] === "\n";
+        const insertStr = `${atLineStart ? "" : "\n"}${tagText}`;
+        nextValue = rawText.slice(0, start) + insertStr + rawText.slice(end);
+        nextCursorPos = start + insertStr.length;
+      }
+    }
+
+    setRawText(nextValue);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextCursorPos, nextCursorPos);
+    });
+  };
+
+  const handleInsertCustomSilence = () => {
+    const num = parseFloat(customSilenceSec.replace(",", "."));
+    if (!Number.isFinite(num) || num <= 0) {
+      setErrorMessage("Vui lòng nhập số giây khoảng nghỉ hợp lệ (từ 0.5 đến 60 giây).");
+      return;
+    }
+    const clamped = Math.min(60, Math.max(0.5, Number(num.toFixed(1))));
+    setErrorMessage(null);
+    insertMarkerAtCursor(`[Nghỉ ${clamped}s]`, "inline_block");
+  };
+
   const detectLanguagesInText = (text: string): LanguageCode[] => {
     const langs = new Set<LanguageCode>();
     text
@@ -136,7 +211,7 @@ export default function App() {
     return langs.size > 0 ? Array.from(langs) : ["vi"];
   };
 
-  // Single 1-Call Full-Passage Voice Synthesis (Minimal Tokens!)
+  // Token-Optimized Full-Passage Voice Synthesis (with Title Detection & Exact PCM Silence Splicing)
   const handleGenerateFullVoice = async () => {
     if (!rawText.trim()) {
       setErrorMessage("Vui lòng dán hoặc nhập văn bản cần chuyển thành giọng nói.");
@@ -146,7 +221,11 @@ export default function App() {
     stopAllAudio();
     setIsGenerating(true);
     setErrorMessage(null);
-    setStatusMessage("Đang gửi toàn bộ đoạn văn trong 1 lần gọi duy nhất (chế độ tiết kiệm Token tối đa)...");
+    setStatusMessage(
+      liveStats.estimatedApiCalls > 1
+        ? `Đang tạo giọng nói & chèn ${liveStats.totalSilenceSec}s khoảng nghỉ chính xác (${liveStats.estimatedApiCalls} lượt gọi tiết kiệm Token)...`
+        : "Đang gửi toàn bộ đoạn văn trong 1 lần gọi duy nhất (chế độ tiết kiệm Token tối đa)..."
+    );
 
     try {
       const emotionObj = EMOTION_PRESETS.find((e) => e.label === selectedEmotion) || EMOTION_PRESETS[0];
@@ -161,6 +240,10 @@ export default function App() {
           femaleVoice,
           singleVoice,
           stylePrompt: emotionObj.stylePrompt,
+          detectTitle,
+          titleGender,
+          titlePauseSec,
+          defaultNarratorGender,
         }),
       });
 
@@ -184,7 +267,6 @@ export default function App() {
 
       setRawSynthesizedWavBase64(data.audioBase64);
 
-      // Process with current speed & pitch and save to Conversion History automatically
       const processed = mergeSegmentsToMasterAudio(
         [{ audioBase64: data.audioBase64, speed: 1.0, pitch: 0 }],
         globalSpeed,
@@ -204,7 +286,7 @@ export default function App() {
         createdAt: new Date().toISOString(),
         durationSec: processed.durationSec,
         characterCount: voiceSummary.length,
-        segmentCount: 1,
+        segmentCount: data.apiCallsUsed || 1,
         languages: detectedLangs,
         globalSpeed,
         globalPitch,
@@ -221,7 +303,9 @@ export default function App() {
       setStatusMessage(
         data.cached
           ? "Đã lấy âm thanh từ bộ nhớ đệm (0 Token tiêu thụ)! Bạn có thể nghe và tải về bên dưới."
-          : "Đã tạo xong bản thu âm chỉ với 1 lượt gọi API duy nhất! Bạn có thể chỉnh tốc độ, cao độ bên dưới mà không tốn thêm Token."
+          : `Đã tạo xong bản thu âm (${data.apiCallsUsed || 1} lượt gọi API${
+              liveStats.totalSilenceSec > 0 ? ` · đã chèn ${liveStats.totalSilenceSec}s khoảng nghỉ` : ""
+            })! Chỉnh tốc độ & cao độ bên dưới không tốn thêm Token.`
       );
     } catch (err: any) {
       setErrorMessage(err?.message || "Đã xảy ra lỗi khi tạo giọng nói.");
@@ -275,7 +359,7 @@ export default function App() {
       createdAt: new Date().toISOString(),
       durationSec: masterDurationSec,
       characterCount: voiceSummary.length,
-      segmentCount: 1,
+      segmentCount: liveStats.estimatedApiCalls || 1,
       languages: detectedLangs,
       globalSpeed,
       globalPitch,
@@ -398,7 +482,7 @@ export default function App() {
               ) : (
                 <>
                   <Wand2 className="w-3.5 h-3.5" />
-                  <span>Tạo Giọng Nói Ngay (1 Lần Gọi)</span>
+                  <span>Tạo Giọng Nói Ngay</span>
                 </>
               )}
             </button>
@@ -415,16 +499,16 @@ export default function App() {
               Chuyển Văn Bản Thành Giọng Nói Đa Vai (Tối Ưu Token)
             </h1>
             <p className="text-sm text-slate-600 mt-1.5 max-w-3xl">
-              Gửi nguyên đoạn văn đầy đủ trong <strong>1 lượt gọi API duy nhất</strong> (không tách lẻ từng câu, không tốn Token phân tích trung gian). Tự động lồng tiếng Nam / Nữ chuẩn Tiếng Việt · Tiếng Anh · Tiếng Trung, chỉnh tốc độ & cao độ trực tiếp không tốn thêm Token.
+              Gửi nguyên đoạn văn đầy đủ, tự động nhận biết <strong>Tựa đề</strong> và chọn <strong>giới tính giọng Nam / Nữ</strong> theo ý muốn, chèn <strong>khoảng trống im lặng 2s · 5s · 10s</strong> chuẩn xác theo giây, chuẩn 3 ngôn ngữ Tiếng Việt · Tiếng Anh · Tiếng Trung.
             </p>
           </div>
 
           <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums shrink-0">
-            <span>1 Request / Toàn văn bản</span>
+            <span>Nhận diện Tựa đề</span>
             <span aria-hidden="true">·</span>
-            <span>Tiết kiệm ~85% Token</span>
+            <span>Chọn giọng Nam / Nữ</span>
             <span aria-hidden="true">·</span>
-            <span>VI · EN · ZH</span>
+            <span>Khoảng nghỉ 2s/5s/10s</span>
           </div>
         </div>
 
@@ -458,15 +542,15 @@ export default function App() {
           </div>
         )}
 
-        {/* SECTION 01: Full Text Input & Direct 1-Call Voice Controls */}
+        {/* SECTION 01: Full Text Input & Direct Voice + Title + Silence Controls */}
         <section id="section-script" className="bg-white border border-slate-200 rounded-xl p-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div>
               <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-                01. Nhập toàn bộ văn bản & Cấu hình giọng đọc
+                01. Nhập văn bản, Tựa đề, Giới tính & Chèn khoảng nghỉ
               </h2>
               <p className="text-sm text-slate-600 mt-0.5">
-                Dán nguyên bài viết hoặc đoạn hội thoại (có thể viết dạng <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">Minh: ...</code> và <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">Lan: ...</code> để tự động phân giọng Nam/Nữ trong 1 lần gọi).
+                Hỗ trợ tự động nhận diện dòng đầu / <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">[Tựa đề]</code>, gắn thẻ <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">[Nam]:</code> / <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">[Nữ]:</code> và chèn <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">[Nghỉ 5s]</code>, <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">[Nghỉ 10s]</code>.
               </p>
             </div>
 
@@ -488,12 +572,12 @@ export default function App() {
             </div>
           </div>
 
-          {/* Direct Voice, Emotion, Speed, Pitch Configuration Bar */}
+          {/* Row 1: Voice, Emotion, Speed, Pitch Configuration */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-5 p-4 bg-slate-50 border border-slate-200/80 rounded-xl">
             {/* 1. Dubbing Mode */}
             <div>
               <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                Chế độ lồng tiếng (1 lần gọi)
+                Chế độ lồng tiếng
               </label>
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-lg">
                 <button
@@ -526,7 +610,7 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                    Giọng vai Nam / Dẫn
+                    Giọng Nam
                   </label>
                   <select
                     value={maleVoice}
@@ -542,7 +626,7 @@ export default function App() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                    Giọng vai Nữ
+                    Giọng Nữ
                   </label>
                   <select
                     value={femaleVoice}
@@ -594,7 +678,7 @@ export default function App() {
               </select>
             </div>
 
-            {/* 4. Instant Speed & Pitch Sliders (0 extra tokens) */}
+            {/* 4. Instant Speed & Pitch Sliders */}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="flex items-center justify-between text-xs text-slate-800 mb-1">
@@ -634,28 +718,251 @@ export default function App() {
             </div>
           </div>
 
+          {/* Row 2: Title Detection & Gender Preferences */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-3 p-4 bg-slate-50/70 border border-slate-200/80 rounded-xl">
+            {/* Title Auto-Detect Toggle */}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">Nhận biết Tựa đề</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Tự nhận dòng tiêu đề, # hoặc [Tựa đề]
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={detectTitle}
+                onClick={() => setDetectTitle((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                  detectTitle ? "bg-indigo-600" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    detectTitle ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Title Gender Choice */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Giới tính đọc Tựa đề
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  disabled={!detectTitle}
+                  onClick={() => setTitleGender("male")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    titleGender === "male"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Giọng Nam
+                </button>
+                <button
+                  type="button"
+                  disabled={!detectTitle}
+                  onClick={() => setTitleGender("female")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    titleGender === "female"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Giọng Nữ
+                </button>
+              </div>
+            </div>
+
+            {/* Default Narrator Gender Choice */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Giới tính mặc định (đoạn dẫn)
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setDefaultNarratorGender("male")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    defaultNarratorGender === "male"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Giọng Nam
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDefaultNarratorGender("female")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    defaultNarratorGender === "female"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Giọng Nữ
+                </button>
+              </div>
+            </div>
+
+            {/* Pause After Title */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Nghỉ sau khi đọc Tựa đề
+              </label>
+              <select
+                value={titlePauseSec}
+                disabled={!detectTitle}
+                onChange={(e) => setTitlePauseSec(parseFloat(e.target.value))}
+                className="w-full px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:opacity-50"
+              >
+                <option value={0}>Tự nhiên (0s · gộp chung 1 lượt gọi)</option>
+                <option value={1.5}>Nghỉ 1.5 giây sau tựa đề</option>
+                <option value={2}>Nghỉ 2 giây sau tựa đề</option>
+                <option value={3}>Nghỉ 3 giây sau tựa đề</option>
+                <option value={5}>Nghỉ 5 giây sau tựa đề</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Quick-Insert Editor Toolbar: Title / Gender Tags & Exact Silence Buttons (2s, 5s, 10s, Custom) */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-100/80 border border-slate-200 border-b-0 rounded-t-xl">
+            {/* Group 1: Insert Title & Gender Markers */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-medium text-slate-600 mr-1">Chèn thẻ vai:</span>
+              <button
+                type="button"
+                onClick={() => insertMarkerAtCursor("[Tựa đề] ", "prefix_line")}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:border-indigo-400 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Đánh dấu dòng hiện tại hoặc đoạn đang chọn là Tựa đề"
+              >
+                <Heading className="w-3.5 h-3.5 text-indigo-600" />
+                <span>+ Tựa đề</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => insertMarkerAtCursor("[Nam]: ", "prefix_line")}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:border-indigo-400 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Gắn giọng Nam cho dòng hiện tại hoặc đoạn đang bôi đen"
+              >
+                <User className="w-3.5 h-3.5 text-sky-600" />
+                <span>+ Giọng Nam</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => insertMarkerAtCursor("[Nữ]: ", "prefix_line")}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:border-indigo-400 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Gắn giọng Nữ cho dòng hiện tại hoặc đoạn đang bôi đen"
+              >
+                <User className="w-3.5 h-3.5 text-rose-600" />
+                <span>+ Giọng Nữ</span>
+              </button>
+            </div>
+
+            {/* Group 2: Insert Exact Silence Buttons (2s, 5s, 10s, Custom) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 mr-1">
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                <span>Khoảng trống:</span>
+              </span>
+
+              {[2, 5, 10].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => insertMarkerAtCursor(`[Nghỉ ${sec}s]`, "inline_block")}
+                  className="px-2.5 py-1.5 text-xs font-mono font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:border-indigo-400 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                  title={`Chèn đúng ${sec} giây im lặng tại vị trí con trỏ`}
+                >
+                  + {sec}s
+                </button>
+              ))}
+
+              <div className="inline-flex items-center bg-white border border-slate-200 rounded-md overflow-hidden">
+                <input
+                  type="number"
+                  min={0.5}
+                  max={60}
+                  step={0.5}
+                  value={customSilenceSec}
+                  onChange={(e) => setCustomSilenceSec(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleInsertCustomSilence();
+                    }
+                  }}
+                  aria-label="Số giây khoảng trống tùy chỉnh"
+                  className="w-14 px-2 py-1 text-xs font-mono tabular-nums text-slate-900 focus:outline-none"
+                />
+                <span className="text-[11px] font-mono text-slate-400 pr-1.5">s</span>
+                <button
+                  type="button"
+                  onClick={handleInsertCustomSilence}
+                  className="px-2.5 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border-l border-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Chèn
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Full Textarea */}
-          <div className="mt-4">
+          <div>
             <textarea
-              rows={8}
+              ref={textareaRef}
+              rows={9}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder="Dán toàn bộ văn bản hoặc đoạn hội thoại của bạn vào đây (Tiếng Việt, Tiếng Anh hoặc Tiếng Trung)..."
-              className="w-full p-4 text-sm text-slate-900 bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600 leading-relaxed resize-y"
+              placeholder="Dán toàn bộ văn bản của bạn vào đây... Dùng các nút bên trên để gắn [Tựa đề], [Nam]:, [Nữ]: hoặc chèn [Nghỉ 5s], [Nghỉ 10s] tại bất kỳ vị trí nào."
+              className="w-full p-4 text-sm text-slate-900 bg-slate-50/60 border border-slate-200 rounded-b-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600 leading-relaxed resize-y"
             />
           </div>
 
-          <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 text-xs text-slate-500 font-mono tabular-nums">
+          {/* Live Zero-Token Detection Footer & Primary Generate Action */}
+          <div className="mt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono tabular-nums">
               <span>{rawText.trim().length} ký tự</span>
+              <span aria-hidden="true">·</span>
+              {liveStats.detectedTitles.length > 0 ? (
+                <>
+                  <span className="font-sans text-slate-700 font-medium">
+                    Tựa đề ({titleGender === "female" ? "Nữ" : "Nam"}): &ldquo;{liveStats.detectedTitles[0].slice(0, 38)}
+                    {liveStats.detectedTitles[0].length > 38 ? "…" : ""}&rdquo;
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              ) : (
+                <>
+                  <span className="font-sans">Chưa có tựa đề</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>
+                Nam: {liveStats.maleTurns} / Nữ: {liveStats.femaleTurns}
+              </span>
+              {liveStats.silenceCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-indigo-700 font-medium">
+                    {liveStats.silenceCount} khoảng nghỉ ({liveStats.totalSilenceSec}s)
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 text-indigo-700 font-sans font-medium">
                 <Zap className="w-3.5 h-3.5" />
-                <span>Chỉ tốn 1 lượt gọi TTS cho toàn bộ đoạn văn</span>
+                <span>Dự kiến {liveStats.estimatedApiCalls} lượt gọi API</span>
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -678,7 +985,7 @@ export default function App() {
                 {isGenerating ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Đang tạo âm thanh (1 lần gọi)...</span>
+                    <span>Đang tạo âm thanh...</span>
                   </>
                 ) : (
                   <>
@@ -734,7 +1041,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>VoxStage AI — Chuyển văn bản thành giọng nói đa nhân vật tối ưu Token</span>
           <span className="font-mono tabular-nums">
-            1 Lần gọi / Toàn văn bản · Tiếng Việt · English · 中文 (普通话) · MP3 320kbps & WAV Lossless
+            Nhận diện Tựa đề · Giọng Nam/Nữ · Khoảng nghỉ 2s/5s/10s · Tiếng Việt · English · 中文
           </span>
         </div>
       </footer>

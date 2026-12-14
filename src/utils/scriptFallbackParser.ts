@@ -1,20 +1,24 @@
 import { AnalyzedScriptResult, LanguageCode, ScriptCharacter, ScriptSegment, VoiceId } from "../types/studio";
 
 const FEMALE_KEYWORDS = [
+  "nữ", "nu", "female", "giọng nữ", "vai nữ",
   "lan", "mai", "hương", "huong", "linh", "thảo", "thao", "hà", "ha", "ngọc", "ngoc",
   "trang", "vy", "yến", "yen", "nhung", "hạnh", "hanh", "nga", "thúy", "thuy", "ân",
-  "cô", "bà", "chị", "em gái", "mẹ", "nàng", "nữ",
+  "cô", "bà", "chị", "em gái", "mẹ", "nàng",
   "elena", "sarah", "emma", "olivia", "sophia", "anna", "alice", "mary", "lisa", "jessica", "rachel", "claire", "lady", "woman", "girl", "mother", "sister",
   "苏晴", "小雨", "芳", "娜", "敏", "静", "丽", "淑", "婷", "晴", "雪", "女", "姐", "妈", "姑娘", "女士", "小姐"
 ];
 
 const MALE_KEYWORDS = [
-  "minh", "nam", "hoàng", "hoang", "hùng", "hung", "tuấn", "tuan", "dũng", "dung",
+  "nam", "male", "giọng nam", "vai nam",
+  "minh", "hoàng", "hoang", "hùng", "hung", "tuấn", "tuan", "dũng", "dung",
   "hải", "hai", "long", "khang", "bảo", "bao", "quân", "quan", "đức", "duc", "thắng",
   "anh", "ông", "chú", "bác", "cậu", "cha", "bố", "chàng",
   "alex", "david", "john", "michael", "james", "robert", "william", "daniel", "mark", "paul", "kevin", "brian", "man", "boy", "father", "brother",
   "林峰", "陈伟", "张", "伟", "强", "磊", "军", "勇", "杰", "峰", "浩", "男", "哥", "爸", "先生", "公子"
 ];
+
+export const SILENCE_TAG_REGEX = /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
 
 export function detectLineLanguage(text: string): LanguageCode {
   if (/[\u4e00-\u9fff]/.test(text)) {
@@ -26,13 +30,159 @@ export function detectLineLanguage(text: string): LanguageCode {
   return "en";
 }
 
+export function isExplicitTitleLine(line: string, lineIndex: number, totalLines: number): { isTitle: boolean; cleanTitle: string } {
+  const trimmed = line.trim();
+  if (!trimmed) return { isTitle: false, cleanTitle: "" };
+
+  // Explicit markers: [Tựa đề], [Tiêu đề], [Title], # Heading, Tựa đề:, Tiêu đề:, Title:
+  const explicitTagMatch = trimmed.match(/^(?:\[(?:tựa đề|tua de|tiêu đề|tieu de|title)\]|#{1,3}|(?:tựa đề|tua de|tiêu đề|tieu de|title)\s*[:：])\s*(.+)$/i);
+  if (explicitTagMatch) {
+    return { isTitle: true, cleanTitle: explicitTagMatch[1].trim() };
+  }
+
+  // Chapter / Part headings: Chương 1: ..., Phần 2 - ..., Chapter 1: ..., 第一章 ...
+  const chapterMatch = trimmed.match(/^(?:chương|phần|tập|bài|mục|chapter|part|episode|section|第[一二三四五六七八九十百0-9]+[章回节部])\b.*$/i);
+  if (chapterMatch && trimmed.length <= 120) {
+    return { isTitle: true, cleanTitle: trimmed };
+  }
+
+  // Standalone first line heuristic: short line (<= 95 chars), no dialogue colon, not ending with comma, and there is body text after it
+  if (lineIndex === 0 && totalLines > 1 && trimmed.length <= 95) {
+    const looksLikeSpeakerLine = /^(\[?[A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,24}\]?)\s*[:：]\s*.+$/.test(trimmed);
+    const looksLikePureSilence = new RegExp(`^${SILENCE_TAG_REGEX.source}$`, "i").test(trimmed);
+    const endsWithDialoguePunct = /[,;]$/.test(trimmed);
+    if (!looksLikeSpeakerLine && !looksLikePureSilence && !endsWithDialoguePunct) {
+      return { isTitle: true, cleanTitle: trimmed };
+    }
+  }
+
+  return { isTitle: false, cleanTitle: trimmed };
+}
+
+export interface LiveScriptPreviewStats {
+  detectedTitles: string[];
+  maleTurns: number;
+  femaleTurns: number;
+  silenceCount: number;
+  totalSilenceSec: number;
+  estimatedApiCalls: number;
+}
+
+/**
+ * Computes zero-token real-time preview stats for the editor footer
+ * so the user sees detected titles, genders, exact silence duration, and API call count.
+ */
+export function inspectScriptLive(
+  rawText: string,
+  detectTitle: boolean,
+  titlePauseSec: number
+): LiveScriptPreviewStats {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      detectedTitles: [],
+      maleTurns: 0,
+      femaleTurns: 0,
+      silenceCount: 0,
+      totalSilenceSec: 0,
+      estimatedApiCalls: 0,
+    };
+  }
+
+  // Count explicit silence tags
+  let silenceCount = 0;
+  let totalSilenceSec = 0;
+  const regex = new RegExp(SILENCE_TAG_REGEX.source, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(trimmed)) !== null) {
+    const sec = Math.min(60, Math.max(0.2, parseFloat(m[1].replace(",", "."))));
+    if (Number.isFinite(sec)) {
+      silenceCount++;
+      totalSilenceSec += sec;
+    }
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const detectedTitles: string[] = [];
+  let maleTurns = 0;
+  let femaleTurns = 0;
+
+  const speakerRegex = /^\[?([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)\]?(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
+
+  lines.forEach((line, idx) => {
+    // Strip silence tags to inspect actual speech text
+    const textWithoutSilence = line.replace(new RegExp(SILENCE_TAG_REGEX.source, "gi"), "").trim();
+    if (!textWithoutSilence) return;
+
+    if (detectTitle) {
+      const titleCheck = isExplicitTitleLine(textWithoutSilence, idx, lines.length);
+      if (titleCheck.isTitle) {
+        detectedTitles.push(titleCheck.cleanTitle);
+        if (titlePauseSec > 0) {
+          silenceCount++;
+          totalSilenceSec += titlePauseSec;
+        }
+        return;
+      }
+    }
+
+    const spMatch = textWithoutSilence.match(speakerRegex);
+    if (spMatch) {
+      const name = spMatch[1].trim();
+      const gender = inferGender(name, spMatch[3]);
+      if (gender === "female") femaleTurns++;
+      else maleTurns++;
+    } else {
+      maleTurns++;
+    }
+  });
+
+  // Estimate actual TTS API calls: split by silence markers + optional title pause
+  let workingText = trimmed;
+  if (detectTitle && titlePauseSec > 0 && detectedTitles.length > 0) {
+    // Each title with pause creates a split boundary
+    const splitParts = workingText
+      .split(new RegExp(SILENCE_TAG_REGEX.source, "gi"))
+      .filter((part, i) => i % 2 === 0 && part.trim().length > 0);
+    const estimatedApiCalls = Math.max(1, splitParts.length + detectedTitles.length);
+    return {
+      detectedTitles,
+      maleTurns,
+      femaleTurns,
+      silenceCount,
+      totalSilenceSec: Number(totalSilenceSec.toFixed(1)),
+      estimatedApiCalls,
+    };
+  }
+
+  const textChunks = workingText
+    .split(new RegExp(SILENCE_TAG_REGEX.source, "gi"))
+    .filter((part, i) => i % 2 === 0 && part.trim().length > 0);
+
+  return {
+    detectedTitles,
+    maleTurns,
+    femaleTurns,
+    silenceCount,
+    totalSilenceSec: Number(totalSilenceSec.toFixed(1)),
+    estimatedApiCalls: Math.max(1, textChunks.length),
+  };
+}
+
 function inferGender(name: string, sampleText: string): "male" | "female" {
   const lowerName = name.toLowerCase().trim();
+  if (/^(nữ|nu|female|vai nữ|giọng nữ)$/i.test(lowerName)) return "female";
+  if (/^(nam|male|vai nam|giọng nam)$/i.test(lowerName)) return "male";
+
   for (const kw of FEMALE_KEYWORDS) {
-    if (lowerName.includes(kw)) return "female";
+    if (lowerName === kw || lowerName.includes(kw)) return "female";
   }
   for (const kw of MALE_KEYWORDS) {
-    if (lowerName.includes(kw)) return "male";
+    if (lowerName === kw || lowerName.includes(kw)) return "male";
   }
   const lowerText = sampleText.toLowerCase();
   if (/\b(em|cô|chị|nàng|she|her|她)\b/.test(lowerText) && !/\b(anh|ông|he|him|他)\b/.test(lowerText)) {
@@ -86,8 +236,7 @@ function mapNoteToEmotion(note: string): { emotion: string; stylePrompt: string 
 }
 
 /**
- * Deterministic multi-speaker script analyzer used as an instant resilient fallback
- * whenever the cloud LLM is rate-limited or unreachable.
+ * Deterministic multi-speaker script analyzer used as an instant resilient fallback.
  */
 export function parseScriptLocally(rawText: string): AnalyzedScriptResult {
   const lines = rawText
@@ -141,15 +290,17 @@ export function parseScriptLocally(rawText: string): AnalyzedScriptResult {
     return newChar;
   };
 
-  // Match patterns like: "Minh (trầm ấm): Lời thoại..." or "林峰（温和）：..." or "Alex: Hello"
-  const speakerRegex = /^([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
+  const speakerRegex = /^\[?([A-Za-zÀ-ỹ\u4e00-\u9fff0-9_.\s]{1,28}?)\]?(?:\s*[(\[（]([^)\]）]+)[)\]）])?\s*[:：]\s*(.+)$/;
 
   lines.forEach((line, idx) => {
-    const match = line.match(speakerRegex);
+    const cleanedLine = line.replace(new RegExp(SILENCE_TAG_REGEX.source, "gi"), "").trim();
+    if (!cleanedLine) return;
+
+    const match = cleanedLine.match(speakerRegex);
     let speakerName = "Người dẫn chuyện";
     let roleType: "narrator" | "character" = "narrator";
     let stageNote = "";
-    let spokenText = line;
+    let spokenText = cleanedLine;
 
     if (match) {
       speakerName = match[1].trim();
@@ -158,15 +309,13 @@ export function parseScriptLocally(rawText: string): AnalyzedScriptResult {
       const isNarratorName = /^(người dẫn chuyện|dẫn chuyện|narrator|旁白)$/i.test(speakerName);
       roleType = isNarratorName ? "narrator" : "character";
     } else {
-      // Check if inline stage note exists at start of line, e.g. "(trầm ấm) Đêm thu..."
-      const inlineNoteMatch = line.match(/^[(\[（]([^)\]）]+)[)\]）]\s*(.+)$/);
+      const inlineNoteMatch = cleanedLine.match(/^[(\[（]([^)\]）]+)[)\]）]\s*(.+)$/);
       if (inlineNoteMatch) {
         stageNote = inlineNoteMatch[1].trim();
         spokenText = inlineNoteMatch[2].trim();
       }
     }
 
-    // Strip any remaining bracketed stage cues from spokenText
     const inlineNotes: string[] = [];
     if (stageNote) inlineNotes.push(stageNote);
     spokenText = spokenText
