@@ -1,4 +1,15 @@
-export type VoiceId = "Charon" | "Puck" | "Fenrir" | "Kore" | "Zephyr";
+export type VoiceId =
+  | "Charon"
+  | "Puck"
+  | "Fenrir"
+  | "Orus"
+  | "Enceladus"
+  | "Alnilam"
+  | "Kore"
+  | "Zephyr"
+  | "Aoede"
+  | "Leda"
+  | "Sulafat";
 
 export type LanguageCode = "vi" | "en" | "zh";
 
@@ -23,6 +34,7 @@ export interface VoiceOption {
   tone: string;
   description: string;
   bestFor: string;
+  sampleAudioUrl: string;
   sampleLineVi: string;
   sampleLineEn: string;
   sampleLineZh: string;
@@ -133,8 +145,9 @@ export const VOICE_CATALOG: VoiceOption[] = [
     tone: "Trầm ấm · Đĩnh đạc",
     description: "Giọng nam dày sâu, phong thái điềm tĩnh, lý tưởng cho người dẫn chuyện và nhân vật nam chính chững chạc.",
     bestFor: "Người dẫn chuyện · Đọc tựa đề · Tài liệu",
-    sampleLineVi: "Đêm thu Hà Nội se lạnh, ánh đèn vàng hắt xuống sân ga vắng lặng như giữ lại một miền ký ức.",
-    sampleLineEn: "Beneath the midnight tide, the old observatory listens silently to the echoes of distant stars.",
+    sampleAudioUrl: "/voice-samples/charon.mp3",
+    sampleLineVi: "Đêm thu Hà Nội se lạnh, ánh đèn vàng hắt xuống sân ga vắng lặng.",
+    sampleLineEn: "Beneath the midnight tide, the old observatory listens silently to distant stars.",
     sampleLineZh: "夜幕降临，江南古镇的石板路上映着温暖的灯笼微光。",
     accentColor: "teal",
   },
@@ -147,7 +160,8 @@ export const VOICE_CATALOG: VoiceOption[] = [
     tone: "Tươi sáng · Xúc cảm",
     description: "Giọng nam giàu sức sống, nhịp thoại linh hoạt, thể hiện sắc thái đối thoại tự nhiên và giàu năng lượng.",
     bestFor: "Nhân vật nam chính · Podcast · Đối thoại",
-    sampleLineVi: "Em vẫn nhớ lời hứa năm ấy chứ? Đã năm năm rồi kể từ ngày chúng ta rời sân ga này.",
+    sampleAudioUrl: "/voice-samples/puck.mp3",
+    sampleLineVi: "Em vẫn nhớ lời hứa năm ấy chứ? Đã năm năm rồi kể từ ngày ta rời sân ga này.",
     sampleLineEn: "Look at the screen! Those harmonic signals are repeating every fourteen seconds.",
     sampleLineZh: "这么晚了，你还在茶馆等我吗？外面的雨越下越大了。",
     accentColor: "emerald",
@@ -161,10 +175,56 @@ export const VOICE_CATALOG: VoiceOption[] = [
     tone: "Mạnh mẽ · Sắc nét",
     description: "Giọng nam dứt khoát, âm sắc nội lực, phù hợp với phân đoạn cao trào, trailer và nhân vật quyết đoán.",
     bestFor: "Nhân vật quyền lực · Trailer · Kịch tính",
-    sampleLineVi: "Đừng chần chừ nữa. Chuyến tàu này chính là khởi đầu mới cho vận mệnh của cả hai chúng ta.",
+    sampleAudioUrl: "/voice-samples/fenrir.mp3",
+    sampleLineVi: "Đừng chần chừ nữa. Chuyến tàu này chính là khởi đầu mới cho cả hai chúng ta.",
     sampleLineEn: "Record every single frame now. Tonight changes everything we know about deep space.",
     sampleLineZh: "无论前方风浪多大，我们都绝不后退一步。",
     accentColor: "amber",
+  },
+  {
+    id: "Orus",
+    name: "Orus",
+    label: "Orus · Nam phát thanh chuẩn mực",
+    sirenTitle: "Nam phát thanh chuẩn mực",
+    gender: "male",
+    tone: "Dứt khoát · Chuyên nghiệp",
+    description: "Chất giọng nam chắc gọn, phát âm rõ chữ và chuẩn xác, cực hợp cho bản tin, thuyết minh và video kiến thức.",
+    bestFor: "Bản tin · Thuyết minh · E-learning",
+    sampleAudioUrl: "/voice-samples/orus.mp3",
+    sampleLineVi: "Xin chào quý vị, đây là bản tin tổng hợp những chuyển động đáng chú ý nhất trong ngày.",
+    sampleLineEn: "Good evening, here is your concise briefing on today's major breakthroughs.",
+    sampleLineZh: "各位观众大家好，欢迎收看今天的重点新闻播报。",
+    accentColor: "cyan",
+  },
+  {
+    id: "Enceladus",
+    name: "Enceladus",
+    label: "Enceladus · Nam dịu êm sâu lắng",
+    sirenTitle: "Nam dịu êm sâu lắng",
+    gender: "male",
+    tone: "Nhẹ nhàng · Tự sự",
+    description: "Giọng nam êm ái, có độ ấm và hơi thở tự nhiên, tạo cảm giác thư giãn sâu lắng khi kể chuyện đêm khuya.",
+    bestFor: "Truyện đêm khuya · Thiền · Tâm sự",
+    sampleAudioUrl: "/voice-samples/enceladus.mp3",
+    sampleLineVi: "Hãy thở thật chậm và lắng nghe, bởi mỗi khoảng lặng đều ẩn chứa một câu chuyện.",
+    sampleLineEn: "Breathe slowly and listen closely, for every quiet pause holds a story of its own.",
+    sampleLineZh: "放慢呼吸静静聆听，每一段停顿都藏着温柔的故事。",
+    accentColor: "teal",
+  },
+  {
+    id: "Alnilam",
+    name: "Alnilam",
+    label: "Alnilam · Nam vang sáng đĩnh đạc",
+    sirenTitle: "Nam vang sáng đĩnh đạc",
+    gender: "male",
+    tone: "Vang sáng · Tin cậy",
+    description: "Giọng nam sáng rõ, trường âm rộng và truyền cảm hứng, phù hợp giới thiệu sản phẩm, khám phá và hành trình.",
+    bestFor: "Giới thiệu dự án · Khám phá · MC sự kiện",
+    sampleAudioUrl: "/voice-samples/alnilam.mp3",
+    sampleLineVi: "Tất cả đã sẵn sàng cho hành trình khám phá những vùng biển sâu huyền bí.",
+    sampleLineEn: "Everything is ready as we set sail toward uncharted horizons tonight.",
+    sampleLineZh: "一切准备就绪，让我们一起开启探索未知的旅程。",
+    accentColor: "emerald",
   },
   {
     id: "Kore",
@@ -175,8 +235,9 @@ export const VOICE_CATALOG: VoiceOption[] = [
     tone: "Trong trẻo · Truyền cảm",
     description: "Giọng nữ chuẩn mực, phát âm rõ ràng tinh tế, truyền tải sâu sắc mọi cung bậc từ nghẹn ngào đến rạng rỡ.",
     bestFor: "Nhân vật nữ chính · Kể chuyện · Đa ngôn ngữ",
-    sampleLineVi: "Sao em quên được hả anh. Chỉ là đôi khi, cuộc sống cuốn chúng ta đi nhanh quá.",
-    sampleLineEn: "Wait a second... that pattern isn't background noise. It's a structured message from the nebula.",
+    sampleAudioUrl: "/voice-samples/kore.mp3",
+    sampleLineVi: "Sao em quên được hả anh. Chỉ là đôi khi cuộc sống cuốn chúng ta đi nhanh quá.",
+    sampleLineEn: "Wait a second... that pattern isn't background noise. It's a structured message.",
     sampleLineZh: "我刚泡好了今年的新茶，就想留一盏灯给你。",
     accentColor: "amethyst",
   },
@@ -189,10 +250,56 @@ export const VOICE_CATALOG: VoiceOption[] = [
     tone: "Mềm mại · Dịu êm",
     description: "Giọng nữ nhẹ nhàng, uyển chuyển như làn gió biển đêm, rất hợp với tâm sự, audiobook và đối thoại đời thường.",
     bestFor: "Nữ phụ · Sách nói · Lời thì thầm êm dịu",
-    sampleLineVi: "Gió đêm ngoài cửa sổ khẽ lay, mang theo hương hoa sữa dịu nhẹ của những ngày tháng cũ.",
-    sampleLineEn: "Take a slow breath and listen closely. Every quiet pause carries a story of its own.",
+    sampleAudioUrl: "/voice-samples/zephyr.mp3",
+    sampleLineVi: "Gió đêm ngoài cửa sổ khẽ lay, mang theo hương hoa sữa dịu nhẹ của những ngày cũ.",
+    sampleLineEn: "Take a slow breath and listen closely. Every quiet pause carries a memory.",
     sampleLineZh: "微风轻轻吹过海面，把远方的歌声带回了记忆里。",
     accentColor: "cyan",
+  },
+  {
+    id: "Aoede",
+    name: "Aoede",
+    label: "Aoede · Nữ du dương tự nhiên",
+    sirenTitle: "Nữ du dương tự nhiên",
+    gender: "female",
+    tone: "Êm ái · Giàu nhạc tính",
+    description: "Giọng nữ thanh thoát, ngữ điệu uyển chuyển có nhịp điệu mềm mại như lời hát, nổi bật trong lời mở đầu và truyện cổ tích.",
+    bestFor: "Truyện cổ tích · Video nghệ thuật · Podcast",
+    sampleAudioUrl: "/voice-samples/aoede.mp3",
+    sampleLineVi: "Chào mừng bạn đến với phòng thu lồng tiếng đa vai, nơi từng câu chữ cất thành giai điệu.",
+    sampleLineEn: "Welcome to our studio, where every written word comes alive as a living melody.",
+    sampleLineZh: "欢迎来到多角色配音工作室，让每一句台词都化作动人的旋律。",
+    accentColor: "amethyst",
+  },
+  {
+    id: "Leda",
+    name: "Leda",
+    label: "Leda · Nữ tươi trẻ rạng rỡ",
+    sirenTitle: "Nữ tươi trẻ rạng rỡ",
+    gender: "female",
+    tone: "Trẻ trung · Hào hứng",
+    description: "Giọng nữ trong sáng, năng động và giàu biểu cảm vui tươi, lý tưởng cho nhân vật trẻ, hoạt hình và nội dung giải trí.",
+    bestFor: "Nhân vật trẻ · Hoạt hình · Review năng động",
+    sampleAudioUrl: "/voice-samples/leda.mp3",
+    sampleLineVi: "Ôi nhìn kìa, ánh sáng xanh biếc dưới mặt nước đang lấp lánh như ngàn vì sao!",
+    sampleLineEn: "Oh look! The glowing turquoise light beneath the waves sparkles like a thousand stars!",
+    sampleLineZh: "快看呀，水面下的碧蓝光芒像千万颗星星一样闪烁着！",
+    accentColor: "amber",
+  },
+  {
+    id: "Sulafat",
+    name: "Sulafat",
+    label: "Sulafat · Nữ ấm áp gần gũi",
+    sirenTitle: "Nữ ấm áp gần gũi",
+    gender: "female",
+    tone: "Ấm áp · Mộc mạc",
+    description: "Giọng nữ tròn đầy, thân thiện và mang lại cảm giác an yên, rất hợp đọc tản văn, tâm sự radio và hướng dẫn nhẹ nhàng.",
+    bestFor: "Radio tâm sự · Tản văn · Chăm sóc khách hàng",
+    sampleAudioUrl: "/voice-samples/sulafat.mp3",
+    sampleLineVi: "Một tách trà nóng giữa đêm mưa sẽ xua tan hết mọi mệt mỏi của một ngày dài.",
+    sampleLineEn: "A warm cup of tea on a rainy evening washes away the tiredness of a long day.",
+    sampleLineZh: "雨夜里的一杯热茶，能悄悄抚平一整天的疲惫。",
+    accentColor: "emerald",
   },
 ];
 

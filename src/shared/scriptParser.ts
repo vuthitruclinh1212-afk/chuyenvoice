@@ -6,9 +6,34 @@ import type {
   VoiceSynthesisMode,
 } from "../types/studio";
 
-export const VALID_VOICES: readonly VoiceId[] = ["Charon", "Puck", "Fenrir", "Kore", "Zephyr"] as const;
-const MALE_VOICE_POOL: readonly VoiceId[] = ["Charon", "Puck", "Fenrir"] as const;
-const FEMALE_VOICE_POOL: readonly VoiceId[] = ["Kore", "Zephyr"] as const;
+export const VALID_VOICES: readonly VoiceId[] = [
+  "Charon",
+  "Puck",
+  "Fenrir",
+  "Orus",
+  "Enceladus",
+  "Alnilam",
+  "Kore",
+  "Zephyr",
+  "Aoede",
+  "Leda",
+  "Sulafat",
+] as const;
+const MALE_VOICE_POOL: readonly VoiceId[] = [
+  "Charon",
+  "Puck",
+  "Fenrir",
+  "Orus",
+  "Enceladus",
+  "Alnilam",
+] as const;
+const FEMALE_VOICE_POOL: readonly VoiceId[] = [
+  "Kore",
+  "Zephyr",
+  "Aoede",
+  "Leda",
+  "Sulafat",
+] as const;
 
 export const SILENCE_TAG_REGEX =
   /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;

@@ -844,6 +844,9 @@ export default function App() {
             onDownloadMaster={handleDownloadMaster}
             onDownloadSrt={handleDownloadSrt}
             hasSubtitles={baseCues.length > 0}
+            cues={baseCues}
+            baseDurationSec={baseDurationSec}
+            voiceMode={voiceMode}
             onPlaybackTimeUpdate={setPlaybackTimeSec}
           />
         )}

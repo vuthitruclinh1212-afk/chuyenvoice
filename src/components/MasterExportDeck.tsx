@@ -14,8 +14,11 @@ import {
   AcousticPresetId,
   ExportQualityKey,
   ShadowingMuteMode,
+  SubtitleCue,
+  VoiceSynthesisMode,
 } from "../types/studio";
 import { formatTimecode } from "../utils/audioEngine";
+import { computeScaledCues } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
 
 interface MasterExportDeckProps {
@@ -44,6 +47,9 @@ interface MasterExportDeckProps {
   onDownloadMaster: () => void;
   onDownloadSrt: () => void;
   hasSubtitles: boolean;
+  cues?: SubtitleCue[];
+  baseDurationSec?: number;
+  voiceMode?: VoiceSynthesisMode;
   onPlaybackTimeUpdate?: (timeSec: number) => void;
 }
 
@@ -79,6 +85,9 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
   onDownloadMaster,
   onDownloadSrt,
   hasSubtitles,
+  cues = [],
+  baseDurationSec = 0,
+  voiceMode = "auto_multi",
   onPlaybackTimeUpdate,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -122,14 +131,55 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
 
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
-  // Placeholder aesthetic symmetric waveform before first synthesis
+  // Placeholder subtle uniform waveform before first synthesis
   const displayPeaks =
     waveformPeaks.length > 0
       ? waveformPeaks
       : Array.from({ length: 84 }, (_, i) => {
-          const wave = Math.abs(Math.sin(i * 0.34)) * 0.55 + Math.abs(Math.cos(i * 0.19)) * 0.3;
-          return Math.max(0.1, Math.min(0.92, wave));
+          const wave = Math.abs(Math.sin(i * 0.34)) * 0.5 + Math.abs(Math.cos(i * 0.19)) * 0.25;
+          return Math.max(0.1, Math.min(0.85, wave));
         });
+
+  const scaledCues = computeScaledCues(cues, baseDurationSec, duration || masterDurationSec);
+  const distinctRoles = new Set(
+    scaledCues.map((c) => (c.isTitle ? "title" : c.characterKey === "narrator" ? "narrator" : c.gender))
+  );
+  const isSingleRoleTrack = voiceMode === "single" || distinctRoles.size <= 1;
+
+  const resolveBarColor = (posRatio: number, isPlayed: boolean): string => {
+    if (!hasAudio || scaledCues.length === 0) {
+      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.38)";
+    }
+
+    // Single-voice / single-role script => 1 clean unified color across the whole waveform
+    if (isSingleRoleTrack) {
+      const onlyCue = scaledCues[0];
+      if (onlyCue?.gender === "female" && onlyCue.characterKey !== "narrator") {
+        return isPlayed ? "#C084FC" : "rgba(168, 85, 247, 0.42)";
+      }
+      if (onlyCue?.characterKey !== "narrator" && !onlyCue?.isTitle) {
+        return isPlayed ? "#00FFB2" : "rgba(16, 185, 129, 0.42)";
+      }
+      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.42)";
+    }
+
+    // Multi-role script => map each bar truthfully to the real speaker at that timestamp
+    const barTime = posRatio * Math.max(0.1, duration || masterDurationSec);
+    const activeCue = scaledCues.find((c) => barTime >= c.startSec && barTime <= c.endSec);
+    if (!activeCue) {
+      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.32)";
+    }
+    if (activeCue.isTitle) {
+      return isPlayed ? "#FBBF24" : "rgba(251, 191, 36, 0.45)";
+    }
+    if (activeCue.characterKey === "narrator") {
+      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.45)";
+    }
+    if (activeCue.gender === "female") {
+      return isPlayed ? "#C084FC" : "rgba(168, 85, 247, 0.45)";
+    }
+    return isPlayed ? "#00FFB2" : "rgba(16, 185, 129, 0.45)";
+  };
 
   const shadowingSliderVal =
     shadowingMute === "mute_male" ? 1 : shadowingMute === "mute_female" ? 2 : 0;
@@ -211,9 +261,9 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
           </div>
         </div>
 
-        {/* Center: Emerald-to-Amethyst Interactive Waveform + 4 DSP Sliders + Acoustic Presets */}
+        {/* Center: Interactive Data-Driven Waveform + 4 DSP Sliders + Acoustic Presets */}
         <div className="lg:col-span-7 space-y-3.5">
-          {/* Interactive Symmetric Bioluminescent Waveform Scrubber */}
+          {/* Interactive Symmetric Waveform Scrubber */}
           <div
             onClick={handleSeek}
             role="slider"
@@ -229,24 +279,12 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
             {/* Center axis line */}
             <div className="absolute left-0 right-0 top-1/2 h-px bg-cyan-400/15" />
 
-            {/* Symmetric spectrum bars */}
+            {/* Symmetric spectrum bars colored truthfully by active speaker */}
             <div className="w-full h-12 flex items-center justify-between gap-[2px]">
               {displayPeaks.map((peak, i) => {
                 const posRatio = i / Math.max(1, displayPeaks.length - 1);
                 const isPlayed = hasAudio && posRatio <= progressRatio;
-                // Smooth Emerald (#00FFB2) -> Cyan (#38BDF8) -> Amethyst (#C084FC) spectrum
-                const barColor =
-                  posRatio < 0.42
-                    ? isPlayed
-                      ? "#00FFB2"
-                      : "rgba(16, 185, 129, 0.48)"
-                    : posRatio < 0.62
-                    ? isPlayed
-                      ? "#38BDF8"
-                      : "rgba(56, 189, 248, 0.52)"
-                    : isPlayed
-                    ? "#C084FC"
-                    : "rgba(168, 85, 247, 0.52)";
+                const barColor = resolveBarColor(posRatio, isPlayed);
 
                 const heightPct = Math.max(12, Math.round(peak * 100));
                 return (

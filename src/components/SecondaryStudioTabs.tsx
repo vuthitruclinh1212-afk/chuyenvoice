@@ -5,7 +5,6 @@ import {
   Subtitles,
   Download,
   Volume2,
-  Loader2,
   Play,
   Pause,
   Check,
@@ -15,8 +14,6 @@ import {
   ACOUSTIC_PRESETS,
   AcousticPresetId,
   DetectedCharacter,
-  LANGUAGE_META,
-  LanguageCode,
   SubtitleCue,
   VOICE_CATALOG,
   VoiceId,
@@ -362,7 +359,7 @@ export const MasterAcousticSubtitleTab: React.FC<{
 };
 
 /**
- * TAB 5: Kho Giọng Ca — Curated Siren Voice Vault with 1-Click Cached Audition
+ * TAB 5: Kho Giọng Ca — 11 Curated Siren Voices with Pre-Recorded 0-Token Audition Samples
  */
 export const VoiceVaultTab: React.FC<{
   maleVoice: VoiceId;
@@ -370,24 +367,20 @@ export const VoiceVaultTab: React.FC<{
   onAssignDefaultMale: (v: VoiceId) => void;
   onAssignDefaultFemale: (v: VoiceId) => void;
 }> = ({ maleVoice, femaleVoice, onAssignDefaultMale, onAssignDefaultFemale }) => {
-  const [auditionLang, setAuditionLang] = useState<LanguageCode>("vi");
-  const [loadingVoice, setLoadingVoice] = useState<VoiceId | null>(null);
+  const [genderFilter, setGenderFilter] = useState<"all" | "male" | "female">("all");
   const [playingVoice, setPlayingVoice] = useState<VoiceId | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const sampleCacheRef = useRef<Map<string, Blob>>(new Map());
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const activeUrlRef = useRef<string | null>(null);
 
   const stopAudition = () => {
     if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
       audioRef.current.pause();
-      audioRef.current.src = "";
+      audioRef.current.removeAttribute("src");
+      audioRef.current.load();
       audioRef.current = null;
-    }
-    if (activeUrlRef.current) {
-      URL.revokeObjectURL(activeUrlRef.current);
-      activeUrlRef.current = null;
     }
     setPlayingVoice(null);
   };
@@ -396,58 +389,35 @@ export const VoiceVaultTab: React.FC<{
     return () => stopAudition();
   }, []);
 
-  const handleAudition = async (voiceId: VoiceId, text: string) => {
+  const handlePlayPreRecorded = async (voiceId: VoiceId, sampleAudioUrl: string) => {
     if (playingVoice === voiceId) {
       stopAudition();
       return;
     }
     stopAudition();
     setErrorMsg(null);
-    const cacheKey = `${voiceId}|${auditionLang}`;
 
     try {
-      let wavBlob = sampleCacheRef.current.get(cacheKey);
-      if (!wavBlob) {
-        setLoadingVoice(voiceId);
-        const res = await fetch("/api/synthesize-segment", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text,
-            mode: "single",
-            singleVoice: voiceId,
-            detectTitle: false,
-            responseFormat: "binary",
-          }),
-        });
-        if (!res.ok) {
-          const errText = await res.text();
-          let msg = "Không thể nghe thử giọng lúc này.";
-          try {
-            const parsed = JSON.parse(errText);
-            if (typeof parsed?.error === "string") msg = parsed.error;
-            else if (typeof parsed?.error?.message === "string") msg = parsed.error.message;
-            else if (typeof parsed?.message === "string") msg = parsed.message;
-          } catch {}
-          throw new Error(msg);
-        }
-        wavBlob = await res.blob();
-        sampleCacheRef.current.set(cacheKey, wavBlob);
-      }
-
-      const url = URL.createObjectURL(wavBlob);
-      activeUrlRef.current = url;
-      const audio = new Audio(url);
+      const audio = new Audio(sampleAudioUrl);
       audioRef.current = audio;
       audio.onended = () => stopAudition();
+      audio.onerror = () => {
+        stopAudition();
+        setErrorMsg(`Không thể phát bản thu mẫu của giọng ${voiceId}.`);
+      };
       await audio.play();
       setPlayingVoice(voiceId);
     } catch (err: any) {
-      setErrorMsg(err?.message || "Lỗi khi nghe thử giọng.");
-    } finally {
-      setLoadingVoice(null);
+      stopAudition();
+      setErrorMsg(err?.message || "Trình duyệt chặn phát âm thanh, hãy bấm lại nút Nghe thử.");
     }
   };
+
+  const maleCount = VOICE_CATALOG.filter((v) => v.gender === "male").length;
+  const femaleCount = VOICE_CATALOG.filter((v) => v.gender === "female").length;
+  const visibleVoices = VOICE_CATALOG.filter(
+    (v) => genderFilter === "all" || v.gender === genderFilter
+  );
 
   return (
     <section className="relative siren-bronze-panel rounded-2xl p-5 sm:p-6 space-y-5">
@@ -457,28 +427,47 @@ export const VoiceVaultTab: React.FC<{
         <div>
           <h2 className="font-crest text-base sm:text-lg font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-cyan-300" />
-            Kho Giọng Ca Siren · Gemini 3.8 TTS
+            Kho Giọng Ca Siren ({VOICE_CATALOG.length} Giọng · Thu Sẵn 0 Token)
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Nghe thử trực tiếp 5 chất giọng chuẩn phòng thu cho Tiếng Việt, Tiếng Anh và Tiếng Trung (tự động lưu đệm để không tốn Token khi nghe lại).
+            Toàn bộ {VOICE_CATALOG.length} giọng đọc ({maleCount} Nam · {femaleCount} Nữ) đều đã được thu sẵn bản mẫu chất lượng phòng thu — nghe thử tức thì, hoàn toàn không tốn Token API.
           </p>
         </div>
 
         <div className="inline-flex rounded-lg bg-[#05101A] border border-cyan-500/30 p-0.5">
-          {(["vi", "en", "zh"] as LanguageCode[]).map((lang) => (
-            <button
-              key={lang}
-              type="button"
-              onClick={() => setAuditionLang(lang)}
-              className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                auditionLang === lang
-                  ? "bg-cyan-500/25 text-cyan-100"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {LANGUAGE_META[lang].name}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setGenderFilter("all")}
+            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+              genderFilter === "all"
+                ? "bg-cyan-500/25 text-cyan-100"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Tất cả ({VOICE_CATALOG.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setGenderFilter("male")}
+            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+              genderFilter === "male"
+                ? "bg-emerald-500/25 text-emerald-100"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Nam ({maleCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setGenderFilter("female")}
+            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+              genderFilter === "female"
+                ? "bg-purple-500/25 text-purple-100"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Nữ ({femaleCount})
+          </button>
         </div>
       </div>
 
@@ -489,18 +478,11 @@ export const VoiceVaultTab: React.FC<{
       )}
 
       <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {VOICE_CATALOG.map((voice, idx) => {
-          const sampleLine =
-            auditionLang === "en"
-              ? voice.sampleLineEn
-              : auditionLang === "zh"
-              ? voice.sampleLineZh
-              : voice.sampleLineVi;
+        {visibleVoices.map((voice, idx) => {
           const isSelectedDefault =
             (voice.gender === "male" && maleVoice === voice.id) ||
             (voice.gender === "female" && femaleVoice === voice.id);
           const isPlaying = playingVoice === voice.id;
-          const isLoading = loadingVoice === voice.id;
 
           const waveTone =
             voice.accentColor === "amethyst"
@@ -515,7 +497,9 @@ export const VoiceVaultTab: React.FC<{
             <div
               key={voice.id}
               className={`rounded-xl border p-4 flex flex-col justify-between gap-3.5 transition-colors ${
-                isSelectedDefault
+                isPlaying
+                  ? "bg-gradient-to-br from-[#0D3245]/90 to-[#071D2C]/95 border-cyan-300/75"
+                  : isSelectedDefault
                   ? "bg-gradient-to-br from-[#0B283A]/85 to-[#061824]/95 border-emerald-400/55"
                   : "bg-[#071622]/90 border-cyan-500/20 hover:border-cyan-400/45"
               }`}
@@ -523,7 +507,7 @@ export const VoiceVaultTab: React.FC<{
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-display text-sm font-bold text-slate-100">
                         {voice.name}
                       </h3>
@@ -536,6 +520,9 @@ export const VoiceVaultTab: React.FC<{
                       >
                         {voice.gender === "female" ? "Nữ" : "Nam"}
                       </span>
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/25 text-[10px] font-mono text-cyan-200">
+                        0 Token
+                      </span>
                     </div>
                     <div className="text-xs text-cyan-300 mt-0.5">{voice.sirenTitle}</div>
                   </div>
@@ -546,20 +533,21 @@ export const VoiceVaultTab: React.FC<{
                 <div className="text-[11px] text-amber-200/80">Phù hợp: {voice.bestFor}</div>
 
                 <div className="rounded-lg bg-[#040D15]/85 border border-slate-800 px-3 py-2 text-xs text-slate-300 italic">
-                  "{sampleLine}"
+                  "{voice.sampleLineVi}"
                 </div>
               </div>
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={isLoading}
-                  onClick={() => handleAudition(voice.id, sampleLine)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#0A2233] hover:bg-[#11334B] border border-cyan-400/35 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-50"
+                  onClick={() => handlePlayPreRecorded(voice.id, voice.sampleAudioUrl)}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                    isPlaying
+                      ? "bg-cyan-500/25 border-cyan-300/60 text-cyan-100"
+                      : "bg-[#0A2233] hover:bg-[#11334B] border-cyan-400/35 text-cyan-100"
+                  }`}
                 >
-                  {isLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : isPlaying ? (
+                  {isPlaying ? (
                     <Pause className="w-3.5 h-3.5" />
                   ) : (
                     <Play className="w-3.5 h-3.5" />

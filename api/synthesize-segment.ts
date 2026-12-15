@@ -6,7 +6,19 @@ import { GoogleGenAI } from "@google/genai";
  * Node ESM Serverless Runtime (`"type": "module"`) NEVER fails with ERR_MODULE_NOT_FOUND.
  */
 
-const VALID_VOICES = ["Charon", "Puck", "Fenrir", "Kore", "Zephyr"] as const;
+const VALID_VOICES = [
+  "Charon",
+  "Puck",
+  "Fenrir",
+  "Orus",
+  "Enceladus",
+  "Alnilam",
+  "Kore",
+  "Zephyr",
+  "Aoede",
+  "Leda",
+  "Sulafat",
+] as const;
 type VoiceId = (typeof VALID_VOICES)[number];
 type VoiceSynthesisMode = "auto_multi" | "single";
 
@@ -323,8 +335,12 @@ function parseDirectTextFallback(
   const speakerVoiceMap = new Map<string, VoiceId>();
   let maleIdx = 0;
   let femaleIdx = 0;
-  const malePool: VoiceId[] = [opts.maleVoice, "Puck", "Fenrir", "Charon"];
-  const femalePool: VoiceId[] = [opts.femaleVoice, "Zephyr", "Kore"];
+  const malePool: VoiceId[] = Array.from(
+    new Set<VoiceId>([opts.maleVoice, "Puck", "Fenrir", "Orus", "Alnilam", "Enceladus", "Charon"])
+  );
+  const femalePool: VoiceId[] = Array.from(
+    new Set<VoiceId>([opts.femaleVoice, "Zephyr", "Aoede", "Leda", "Sulafat", "Kore"])
+  );
 
   const pushChunk = (chunkText: string) => {
     const lines = chunkText
