@@ -10,7 +10,9 @@ import {
   Wand2,
 } from "lucide-react";
 import {
+  ACOUSTIC_CATEGORY_LABELS,
   ACOUSTIC_PRESETS,
+  AcousticPresetCategory,
   AcousticPresetId,
   ExportQualityKey,
   ShadowingMuteMode,
@@ -397,30 +399,33 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
             </div>
           </div>
 
-          {/* 0-Token Web Audio Acoustic Studio Preset Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 mr-1">
+          {/* 0-Token Web Audio Acoustic Studio Preset Selector (14 Themes) */}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 shrink-0">
               <Wand2 className="w-3 h-3 text-emerald-300" />
-              Âm học (0 Token):
+              Chủ đề âm học ({ACOUSTIC_PRESETS.length}):
             </span>
-            {ACOUSTIC_PRESETS.map((preset) => {
-              const active = acousticPreset === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onChangeAcousticPreset(preset.id)}
-                  title={preset.description}
-                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-                    active
-                      ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
-                      : "bg-[#061420] border-slate-700/70 text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {preset.name}
-                </button>
-              );
-            })}
+
+            <select
+              aria-label="Chọn chủ đề âm học bàn trộn Master"
+              value={acousticPreset}
+              onChange={(e) => onChangeAcousticPreset(e.target.value as AcousticPresetId)}
+              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 focus:outline-none focus:border-emerald-300 cursor-pointer"
+            >
+              {(["studio", "space", "fx"] as AcousticPresetCategory[]).map((cat) => (
+                <optgroup key={cat} label={ACOUSTIC_CATEGORY_LABELS[cat]} className="bg-[#081622] text-slate-300">
+                  {ACOUSTIC_PRESETS.filter((p) => p.category === cat).map((preset) => (
+                    <option key={preset.id} value={preset.id} className="bg-[#081622] text-slate-100">
+                      {preset.name} ({preset.shortLabel})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+
+            <span className="text-[11px] text-slate-400 truncate max-w-[340px]" title={ACOUSTIC_PRESETS.find((p) => p.id === acousticPreset)?.description}>
+              {ACOUSTIC_PRESETS.find((p) => p.id === acousticPreset)?.description}
+            </span>
           </div>
         </div>
 

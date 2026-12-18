@@ -11,7 +11,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
+  ACOUSTIC_CATEGORY_LABELS,
   ACOUSTIC_PRESETS,
+  AcousticPresetCategory,
   AcousticPresetId,
   DetectedCharacter,
   SubtitleCue,
@@ -236,50 +238,105 @@ export const MasterAcousticSubtitleTab: React.FC<{
   onDownloadSrt,
   onDownloadLrc,
 }) => {
+  const [categoryFilter, setCategoryFilter] = useState<"all" | AcousticPresetCategory>("all");
   const scaledCues = computeScaledCues(cues, baseDurationSec, masterDurationSec);
+
+  const visiblePresets = ACOUSTIC_PRESETS.filter(
+    (p) => categoryFilter === "all" || p.category === categoryFilter
+  );
+
+  const categoryCounts: Record<AcousticPresetCategory, number> = {
+    studio: ACOUSTIC_PRESETS.filter((p) => p.category === "studio").length,
+    space: ACOUSTIC_PRESETS.filter((p) => p.category === "space").length,
+    fx: ACOUSTIC_PRESETS.filter((p) => p.category === "fx").length,
+  };
+
+  const getCategoryAccent = (cat: AcousticPresetCategory, active: boolean) => {
+    if (active) {
+      return "bg-emerald-500/20 border-emerald-400/55 text-emerald-200";
+    }
+    if (cat === "space") return "bg-cyan-500/10 border-cyan-500/30 text-cyan-200/85";
+    if (cat === "fx") return "bg-amber-500/10 border-amber-500/30 text-amber-200/85";
+    return "bg-[#040D15] border-slate-700 text-slate-400";
+  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      {/* Left: 4 Web Audio Studio Acoustic Cards */}
-      <section className="lg:col-span-5 relative siren-bronze-panel rounded-2xl p-5 space-y-4">
+      {/* Left: 14 Web Audio Studio Acoustic Theme Cards with Category Filter */}
+      <section className="lg:col-span-6 relative siren-bronze-panel rounded-2xl p-5 space-y-4">
         <BronzeFiligreeCorners />
-        <div className="relative z-10 pb-3 border-b border-[#C89246]/30">
-          <h2 className="font-crest text-sm sm:text-base font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
-            <Wand2 className="w-4 h-4 text-emerald-300" />
-            Bộ Lọc Âm Học Phòng Thu (Web Audio · 0 Token)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Hiệu ứng EQ, máy nén động và không gian phòng thu được kết xuất trực tiếp trên trình duyệt cho cả nghe thử lẫn file tải về.
-          </p>
+        <div className="relative z-10 pb-3 border-b border-[#C89246]/30 space-y-3">
+          <div>
+            <h2 className="font-crest text-sm sm:text-base font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
+              <Wand2 className="w-4 h-4 text-emerald-300" />
+              Chủ Đề Âm Học Master ({ACOUSTIC_PRESETS.length} Chủ Đề · 0 Token)
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Hiệu ứng EQ, hồi âm không gian và giả lập thiết bị được kết xuất trực tiếp trên trình duyệt cho cả nghe thử lẫn file tải về.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter("all")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+                categoryFilter === "all"
+                  ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
+                  : "bg-[#05101A] border-slate-700/80 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Tất cả ({ACOUSTIC_PRESETS.length})
+            </button>
+            {(["studio", "space", "fx"] as AcousticPresetCategory[]).map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+                  categoryFilter === cat
+                    ? cat === "space"
+                      ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100"
+                      : cat === "fx"
+                      ? "bg-amber-500/20 border-amber-400/50 text-amber-100"
+                      : "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
+                    : "bg-[#05101A] border-slate-700/80 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {ACOUSTIC_CATEGORY_LABELS[cat]} ({categoryCounts[cat]})
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="relative z-10 space-y-2.5">
-          {ACOUSTIC_PRESETS.map((preset) => {
+        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[430px] overflow-y-auto pr-1">
+          {visiblePresets.map((preset) => {
             const active = acousticPreset === preset.id;
             return (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => onChangeAcousticPreset(preset.id)}
-                className={`w-full text-left rounded-xl border p-3.5 transition-all cursor-pointer ${
+                className={`w-full text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                   active
-                    ? "bg-gradient-to-r from-emerald-950/75 to-cyan-950/65 border-emerald-400/60"
+                    ? "bg-gradient-to-br from-emerald-950/80 to-cyan-950/70 border-emerald-400/65 shadow-[0_0_16px_rgba(16,185,129,0.16)]"
                     : "bg-[#061522]/85 border-cyan-500/20 hover:border-cyan-400/45"
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-slate-100">{preset.name}</span>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-slate-100 leading-snug">
+                    {preset.name}
+                  </span>
                   <span
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${getCategoryAccent(
+                      preset.category,
                       active
-                        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
-                        : "bg-[#040D15] border-slate-700 text-slate-400"
-                    }`}
+                    )}`}
                   >
                     {preset.shortLabel}
                   </span>
                 </div>
-                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{preset.description}</p>
+                <p className="text-[11px] text-slate-400 leading-relaxed">{preset.description}</p>
               </button>
             );
           })}
@@ -287,7 +344,7 @@ export const MasterAcousticSubtitleTab: React.FC<{
       </section>
 
       {/* Right: Synchronized Subtitle Timeline (.SRT / .LRC) */}
-      <section className="lg:col-span-7 relative siren-abyss-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
+      <section className="lg:col-span-6 relative siren-abyss-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
           <div>
             <h2 className="font-crest text-sm sm:text-base font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">

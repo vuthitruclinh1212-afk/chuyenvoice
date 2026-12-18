@@ -21,7 +21,23 @@ export type VoiceSynthesisMode = "auto_multi" | "single";
 
 export type ShadowingMuteMode = "off" | "mute_male" | "mute_female";
 
-export type AcousticPresetId = "clean_studio" | "warm_broadcast" | "story_hall" | "phone_call";
+export type AcousticPresetId =
+  | "clean_studio"
+  | "warm_broadcast"
+  | "midnight_radio"
+  | "asmr_whisper"
+  | "documentary_cinema"
+  | "story_hall"
+  | "cathedral_echo"
+  | "abyss_cave"
+  | "stage_auditorium"
+  | "underwater_dream"
+  | "phone_call"
+  | "vintage_cassette"
+  | "walkie_talkie"
+  | "station_pa";
+
+export type AcousticPresetCategory = "studio" | "space" | "fx";
 
 export type StudioTab = "script" | "cast" | "master" | "history" | "voices";
 
@@ -105,33 +121,119 @@ export interface AcousticPresetInfo {
   id: AcousticPresetId;
   name: string;
   shortLabel: string;
+  category: AcousticPresetCategory;
   description: string;
 }
 
+export const ACOUSTIC_CATEGORY_LABELS: Record<AcousticPresetCategory, string> = {
+  studio: "Phòng thu & Podcast",
+  space: "Điện ảnh & Không gian",
+  fx: "Hiệu ứng & Giả lập",
+};
+
 export const ACOUSTIC_PRESETS: AcousticPresetInfo[] = [
+  // --- Nhóm 1: Phòng thu & Podcast (5 chủ đề) ---
   {
     id: "clean_studio",
     name: "Phòng thu chuẩn",
     shortLabel: "Clean Studio",
-    description: "Âm thanh trong trẻo nguyên bản, nén động nhẹ giúp lời thoại đều đặn và sắc nét.",
+    category: "studio",
+    description: "Âm thanh trong trẻo nguyên bản, giữ nguyên độ sắc nét và trung thực của giọng đọc gốc.",
   },
   {
     id: "warm_broadcast",
     name: "Podcast ấm áp",
     shortLabel: "Warm Broadcast",
-    description: "Tăng độ dày dải trầm 180Hz, cắt gắt âm gió, đậm chất phát thanh viên chuyên nghiệp.",
+    category: "studio",
+    description: "Tăng độ dày dải trầm 185Hz, cắt gắt âm gió, đậm chất phát thanh viên chuyên nghiệp.",
   },
+  {
+    id: "midnight_radio",
+    name: "Radio Đêm Khuya",
+    shortLabel: "Midnight FM",
+    category: "studio",
+    description: "Chất âm phát thanh FM đêm khuya ấm mượt, dày giọng và ôm tai, cực hợp tâm sự radio & truyện ngủ.",
+  },
+  {
+    id: "asmr_whisper",
+    name: "ASMR Cận Mic",
+    shortLabel: "ASMR Close",
+    category: "studio",
+    description: "Nổi rõ chi tiết hơi thở và độ mịn dải cao như nói sát micro condenser, lý tưởng cho ASMR & lời thì thầm.",
+  },
+  {
+    id: "documentary_cinema",
+    name: "Thuyết Minh Điện Ảnh",
+    shortLabel: "Cinema Trailer",
+    category: "studio",
+    description: "Dày lực dải trầm và nổi khối giọng đọc đầy uy quyền như lời dẫn phim tài liệu hoặc trailer chiếu rạp.",
+  },
+
+  // --- Nhóm 2: Điện ảnh & Không gian (5 chủ đề) ---
   {
     id: "story_hall",
     name: "Kể chuyện vang nhẹ",
     shortLabel: "Story Hall",
-    description: "Thêm không gian hồi âm nhẹ kiểu sảnh kịch nghệ, tăng chiều sâu cho truyện cổ tích & điện ảnh.",
+    category: "space",
+    description: "Thêm không gian hồi âm gỗ ấm nhẹ kiểu sảnh kịch nghệ, tăng chiều sâu cho truyện cổ tích & sách nói.",
   },
+  {
+    id: "cathedral_echo",
+    name: "Thánh Đường Vang Sâu",
+    shortLabel: "Grand Cathedral",
+    category: "space",
+    description: "Không gian vòm cao ngân vang sâu lắng và trang nghiêm, hoàn hảo cho thần thoại, sử thi & lời tiên tri.",
+  },
+  {
+    id: "abyss_cave",
+    name: "Hang Động Biển Sâu",
+    shortLabel: "Siren Cavern",
+    category: "space",
+    description: "Tiếng vọng đa tầng sâu thẳm như hang đá ngầm đại dương — bản sắc kỳ ảo dành riêng cho kịch bản Siren.",
+  },
+  {
+    id: "stage_auditorium",
+    name: "Sân Khấu Kịch Nghệ",
+    shortLabel: "Theater Stage",
+    category: "space",
+    description: "Âm trường mở rộng của nhà hát kịch nói, giữ rõ từng chữ đối thoại cùng cảm giác diễn xuất trực tiếp.",
+  },
+  {
+    id: "underwater_dream",
+    name: "Giấc Mơ Dưới Nước",
+    shortLabel: "Deep Submerged",
+    category: "space",
+    description: "Âm thanh chìm sâu dưới làn nước mờ ảo đầy mộng mị, rất hợp cho cảnh hồi ức, giấc mơ hoặc phân đoạn lặn biển.",
+  },
+
+  // --- Nhóm 3: Hiệu ứng & Giả lập (4 chủ đề) ---
   {
     id: "phone_call",
     name: "Cuộc gọi điện thoại",
     shortLabel: "Phone Call",
-    description: "Lọc dải tần hẹp 350Hz–3.2kHz mô phỏng hiệu ứng đàm thoại qua điện thoại chân thực.",
+    category: "fx",
+    description: "Lọc dải tần hẹp 380Hz–3.1kHz mô phỏng hiệu ứng đàm thoại qua đường dây điện thoại chân thực.",
+  },
+  {
+    id: "vintage_cassette",
+    name: "Băng Cassette Cổ Điển",
+    shortLabel: "Retro Tape",
+    category: "fx",
+    description: "Sắc âm hoài niệm của máy băng từ thập niên 90 với độ ấm analog dịu mắt và nền nhiễu nhẹ tinh tế.",
+  },
+  {
+    id: "walkie_talkie",
+    name: "Bộ Đàm Quân Sự",
+    shortLabel: "Tactical Radio",
+    category: "fx",
+    description: "Dải trung sắc gắt cùng độ nén và nhiễu sóng nhẹ đặc trưng của bộ đàm liên lạc trong cảnh hành động.",
+  },
+  {
+    id: "station_pa",
+    name: "Loa Phát Thanh Nhà Ga",
+    shortLabel: "Station PA",
+    category: "fx",
+    description: "Giọng thông báo vang vọng từ hệ thống loa kèn sân ga, sân bay hoặc loa phát thanh công cộng.",
   },
 ];
 
