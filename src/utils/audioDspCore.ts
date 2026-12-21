@@ -1,4 +1,5 @@
 import * as lamejs from "@breezystack/lamejs";
+import type { ShadowingMuteMode, SubtitleCue } from "../types/studio";
 
 export interface DecodedWavPcm {
   sampleRate: number;
@@ -12,6 +13,7 @@ export interface RawChunkInput {
   durationSec: number;
   samples?: Int16Array;
   speakerGender?: "male" | "female" | "mixed";
+  cues?: SubtitleCue[];
 }
 
 export interface Mp3EncodeResult {
@@ -61,6 +63,284 @@ export function decodeWavBufferToPcm(buffer: ArrayBuffer): DecodedWavPcm {
     samples,
     durationSec: sampleRate > 0 ? sampleCount / sampleRate : 0,
   };
+}
+
+export function isCueMutedForMode(
+  cue: Pick<SubtitleCue, "gender" | "isTitle">,
+  muteMode: ShadowingMuteMode
+): boolean {
+  if (muteMode === "off" || cue.isTitle) return false;
+  if (muteMode === "mute_male" && cue.gender === "male") return true;
+  if (muteMode === "mute_female" && cue.gender === "female") return true;
+  return false;
+}
+
+interface SilenceValley {
+  startSample: number;
+  endSample: number;
+  centerSample: number;
+  durationSec: number;
+  minRms: number;
+}
+
+/**
+ * Applies 100% client-side, ZERO-TOKEN shadowing mute to an already-synthesized speech chunk.
+ * Uses monotonic silence-valley alignment (DP) to snap proportional speaker boundaries onto the
+ * real pauses between turns in the audio waveform, with 18ms raised-cosine fades to avoid clicks.
+ */
+export function applyShadowingMuteToPcm(
+  samples: Int16Array,
+  sampleRate: number,
+  cues: SubtitleCue[] | undefined,
+  muteMode: ShadowingMuteMode
+): Int16Array {
+  if (muteMode === "off" || samples.length === 0 || !cues || cues.length === 0) {
+    return samples;
+  }
+
+  const mutedFlags = cues.map((c) => isCueMutedForMode(c, muteMode));
+  const anyMuted = mutedFlags.some(Boolean);
+  if (!anyMuted) return samples;
+
+  const allMuted = mutedFlags.every(Boolean);
+  if (allMuted) {
+    return new Int16Array(samples.length);
+  }
+
+  const totalSec = samples.length / sampleRate;
+  const firstCueStart = cues[0].startSec;
+  const lastCueEnd = cues[cues.length - 1].endSec;
+  const cueSpan = Math.max(0.05, lastCueEnd - firstCueStart);
+
+  // Account for the 150ms trailing silence pad added by the TTS API when mapping chunk-local cues
+  const trailingPadGap = totalSec - cueSpan;
+  const effectiveSpeechSpanSec =
+    trailingPadGap > 0.03 && trailingPadGap <= 0.45 ? cueSpan : totalSec;
+  const timeScale = effectiveSpeechSpanSec / cueSpan;
+
+  const boundaryCount = cues.length - 1;
+  const estSamples: number[] = [];
+  for (let b = 0; b < boundaryCount; b++) {
+    const relSec = Math.max(0, cues[b + 1].startSec - firstCueStart) * timeScale;
+    const sampleIdx = Math.round(Math.min(totalSec, relSec) * sampleRate);
+    estSamples.push(Math.max(0, Math.min(samples.length, sampleIdx)));
+  }
+
+  // Step 1: Compute short-time RMS envelope (20ms window, 10ms hop)
+  const hop = Math.max(1, Math.floor(sampleRate * 0.01));
+  const win = Math.max(hop, Math.floor(sampleRate * 0.02));
+  const frameCount = Math.max(1, Math.floor((samples.length - win) / hop));
+  const rmsArr = new Float32Array(frameCount);
+
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * hop;
+    let sumSq = 0;
+    for (let i = start; i < start + win; i++) {
+      const n = samples[i] / 32768;
+      sumSq += n * n;
+    }
+    rmsArr[f] = Math.sqrt(sumSq / win);
+  }
+
+  // Adaptive quiet threshold based on the chunk's own noise floor
+  const sortedRms = Array.from(rmsArr).sort((a, b) => a - b);
+  const p20 = sortedRms[Math.floor(sortedRms.length * 0.2)] || 0;
+  const p50 = sortedRms[Math.floor(sortedRms.length * 0.5)] || 0.02;
+  const quietThreshold = Math.min(
+    Math.max(0.012, p50 * 0.34),
+    Math.max(0.009, p20 * 2.8)
+  );
+
+  // Step 2: Extract real pause valleys (>= 50ms quiet runs)
+  const valleys: SilenceValley[] = [];
+  const minRunFrames = 5; // 50ms
+  let runStart = -1;
+  let runMinRms = Infinity;
+
+  for (let f = 0; f < frameCount; f++) {
+    const r = rmsArr[f];
+    if (r <= quietThreshold) {
+      if (runStart === -1) {
+        runStart = f;
+        runMinRms = r;
+      } else if (r < runMinRms) {
+        runMinRms = r;
+      }
+    } else if (runStart !== -1) {
+      const runLen = f - runStart;
+      // Ignore very start/end silence margins
+      if (runStart > 4 && f < frameCount - 4 && runLen >= minRunFrames) {
+        const startSample = runStart * hop;
+        const endSample = Math.min(samples.length, f * hop + win);
+        valleys.push({
+          startSample,
+          endSample,
+          centerSample: Math.floor((startSample + endSample) / 2),
+          durationSec: (endSample - startSample) / sampleRate,
+          minRms: runMinRms,
+        });
+      }
+      runStart = -1;
+      runMinRms = Infinity;
+    }
+  }
+
+  // Step 3: Monotonic DP alignment from proportional cue boundaries to actual silence valleys
+  const snappedBoundaries = new Array<number>(boundaryCount);
+  const maxTurnDriftSec = Math.max(1.2, Math.min(3.5, effectiveSpeechSpanSec / Math.max(2, cues.length) * 0.9));
+
+  const findLocalQuietDip = (est: number, minBound: number, maxBound: number): number => {
+    const radius = Math.floor(sampleRate * 0.55);
+    const searchStart = Math.max(minBound, est - radius);
+    const searchEnd = Math.min(maxBound, est + radius);
+    const fStart = Math.max(0, Math.floor(searchStart / hop));
+    const fEnd = Math.min(frameCount - 1, Math.floor(searchEnd / hop));
+    let bestFrame = Math.max(fStart, Math.min(fEnd, Math.round(est / hop)));
+    let bestCost = Infinity;
+
+    for (let f = fStart; f <= fEnd; f++) {
+      const distSec = Math.abs(f * hop - est) / sampleRate;
+      // Balance quietness and proximity to proportional boundary
+      const cost = rmsArr[f] * 3.0 + distSec * 0.08;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestFrame = f;
+      }
+    }
+    return Math.max(minBound, Math.min(maxBound, bestFrame * hop + Math.floor(win / 2)));
+  };
+
+  if (valleys.length >= boundaryCount && boundaryCount > 0) {
+    const V = valleys.length;
+    const B = boundaryCount;
+    const INF = 1e12;
+    const dp: number[][] = Array.from({ length: B }, () => new Array<number>(V).fill(INF));
+    const prevIdx: number[][] = Array.from({ length: B }, () => new Array<number>(V).fill(-1));
+
+    const scoreValley = (b: number, v: number): number => {
+      const est = estSamples[b];
+      const val = valleys[v];
+      const distSec = Math.abs(val.centerSample - est) / sampleRate;
+      if (distSec > maxTurnDriftSec) {
+        // Soft penalty rather than hard infinity so DP always finds a valid path
+        return distSec * distSec * 4.5 + 12.0;
+      }
+      // Longer, deeper valleys receive a strong turn-boundary bonus
+      const pauseBonus = Math.min(0.45, val.durationSec) * 2.2;
+      const depthPenalty = val.minRms * 12.0;
+      return distSec * distSec * 1.15 + depthPenalty - pauseBonus;
+    };
+
+    for (let v = 0; v <= V - B; v++) {
+      dp[0][v] = scoreValley(0, v);
+    }
+
+    for (let b = 1; b < B; b++) {
+      for (let v = b; v <= V - (B - b); v++) {
+        const unary = scoreValley(b, v);
+        let bestPrev = -1;
+        let bestScore = INF;
+        for (let pv = b - 1; pv < v; pv++) {
+          if (dp[b - 1][pv] >= INF * 0.5) continue;
+          // Ensure minimum physical spacing between turns
+          if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.25) continue;
+          const candidate = dp[b - 1][pv] + unary;
+          if (candidate < bestScore) {
+            bestScore = candidate;
+            bestPrev = pv;
+          }
+        }
+        if (bestPrev !== -1) {
+          dp[b][v] = bestScore;
+          prevIdx[b][v] = bestPrev;
+        }
+      }
+    }
+
+    // Backtrack best valley sequence
+    let bestEndV = -1;
+    let bestEndScore = INF;
+    for (let v = B - 1; v < V; v++) {
+      if (dp[B - 1][v] < bestEndScore) {
+        bestEndScore = dp[B - 1][v];
+        bestEndV = v;
+      }
+    }
+
+    if (bestEndV !== -1) {
+      let curV = bestEndV;
+      for (let b = B - 1; b >= 0; b--) {
+        snappedBoundaries[b] = valleys[curV].centerSample;
+        curV = prevIdx[b][curV];
+      }
+    } else {
+      // Fallback to sequential local quiet dips
+      let prevPos = 0;
+      for (let b = 0; b < B; b++) {
+        const maxPos = samples.length - (B - b) * Math.floor(sampleRate * 0.15);
+        const pos = findLocalQuietDip(estSamples[b], prevPos + Math.floor(sampleRate * 0.12), Math.max(prevPos + Math.floor(sampleRate * 0.12), maxPos));
+        snappedBoundaries[b] = pos;
+        prevPos = pos;
+      }
+    }
+  } else {
+    let prevPos = 0;
+    for (let b = 0; b < boundaryCount; b++) {
+      const minPos = prevPos + Math.floor(sampleRate * 0.12);
+      const maxPos = Math.max(minPos, samples.length - (boundaryCount - b) * Math.floor(sampleRate * 0.15));
+      const est = Math.max(minPos, Math.min(maxPos, estSamples[b]));
+      // Try matching nearest real valley first if one sits closely around estimate
+      let matched = -1;
+      let bestDist = Math.floor(sampleRate * 0.75);
+      for (const val of valleys) {
+        if (val.centerSample < minPos || val.centerSample > maxPos) continue;
+        const d = Math.abs(val.centerSample - est);
+        if (d < bestDist) {
+          bestDist = d;
+          matched = val.centerSample;
+        }
+      }
+      const chosen = matched !== -1 ? matched : findLocalQuietDip(est, minPos, maxPos);
+      snappedBoundaries[b] = chosen;
+      prevPos = chosen;
+    }
+  }
+
+  // Step 4: Copy PCM and mute each target span with smooth 18ms raised-cosine fade-out / fade-in
+  const output = new Int16Array(samples);
+  const fadeSamples = Math.max(32, Math.floor(sampleRate * 0.018));
+
+  for (let i = 0; i < cues.length; i++) {
+    if (!mutedFlags[i]) continue;
+    const spanStart = i === 0 ? 0 : snappedBoundaries[i - 1];
+    const spanEnd = i === cues.length - 1 ? output.length : snappedBoundaries[i];
+    if (spanEnd <= spanStart) continue;
+
+    // Fade-out just before the muted region starts (prevents click on preceding speaker tail)
+    if (spanStart > 0) {
+      const fOutLen = Math.min(fadeSamples, spanStart);
+      for (let k = 0; k < fOutLen; k++) {
+        const idx = spanStart - fOutLen + k;
+        const gain = 0.5 * (1 + Math.cos((Math.PI * (k + 1)) / fOutLen));
+        output[idx] = Math.round(output[idx] * gain);
+      }
+    }
+
+    // Zero out the entire muted turn cleanly (keeps exact timing for shadowing practice!)
+    output.fill(0, spanStart, spanEnd);
+
+    // Fade-in right after the muted region ends (prevents click on following speaker attack)
+    if (spanEnd < output.length) {
+      const fInLen = Math.min(fadeSamples, output.length - spanEnd);
+      for (let k = 0; k < fInLen; k++) {
+        const idx = spanEnd + k;
+        const gain = 0.5 * (1 - Math.cos((Math.PI * k) / fInLen));
+        output[idx] = Math.round(output[idx] * gain);
+      }
+    }
+  }
+
+  return output;
 }
 
 /**

@@ -1,11 +1,13 @@
 import {
   adjustNaturalSentencePauses,
+  applyShadowingMuteToPcm,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
   encodePcmToWavBuffer,
   processPcmSpeedAndPitch,
 } from "../utils/audioDspCore";
+import type { ShadowingMuteMode, SubtitleCue } from "../types/studio";
 
 export interface DspMasterRequest {
   id: number;
@@ -14,10 +16,12 @@ export interface DspMasterRequest {
     kind: "speech" | "silence";
     durationSec: number;
     wavBuffer?: ArrayBuffer;
+    cues?: SubtitleCue[];
   }[];
   globalSpeed: number;
   globalPitch: number;
   pauseBetweenMs: number;
+  shadowingMute?: ShadowingMuteMode;
 }
 
 export interface DspEncodeMp3Request {
@@ -64,6 +68,7 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
         kind: "speech" | "silence";
         samples: Int16Array;
         sampleRate: number;
+        cues?: SubtitleCue[];
       }[] = [];
 
       for (const item of msg.wavBuffers) {
@@ -74,6 +79,7 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
             kind: "speech",
             samples: decoded.samples,
             sampleRate: decoded.sampleRate,
+            cues: item.cues,
           });
         } else {
           const silentLen = Math.max(0, Math.round(item.durationSec * masterSampleRate));
@@ -88,17 +94,25 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
       const processedParts: Int16Array[] = [];
       const extraPauseMs = Math.max(0, Math.min(1500, msg.pauseBetweenMs || 0));
       const interChunkPauseSamples = Math.round((extraPauseMs / 1000) * masterSampleRate);
+      const muteMode: ShadowingMuteMode = msg.shadowingMute || "off";
 
       decodedChunks.forEach((chunk, index) => {
         if (chunk.kind === "silence") {
           // Keep explicit [Nghỉ Xs] pauses at exact user duration (not sped up awkwardly)
           processedParts.push(chunk.samples);
         } else {
-          // Apply inter-sentence pause adjustment inside single-call speech chunks if pauseBetweenMs > 0
+          // Step 1: Zero-token shadowing mute BEFORE pause/WSOLA so cues match exact 1.0x chunk PCM
+          const roleMuted = applyShadowingMuteToPcm(
+            chunk.samples,
+            chunk.sampleRate,
+            chunk.cues,
+            muteMode
+          );
+          // Step 2: Apply inter-sentence pause adjustment inside single-call speech chunks if pauseBetweenMs > 0
           const pauseAdjusted =
             extraPauseMs > 30
-              ? adjustNaturalSentencePauses(chunk.samples, chunk.sampleRate, extraPauseMs * 0.55)
-              : chunk.samples;
+              ? adjustNaturalSentencePauses(roleMuted, chunk.sampleRate, extraPauseMs * 0.55)
+              : roleMuted;
           const dspSamples = processPcmSpeedAndPitch(
             pauseAdjusted,
             chunk.sampleRate,

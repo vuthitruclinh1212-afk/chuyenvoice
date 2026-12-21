@@ -1,7 +1,8 @@
-import type { AudioExportFormat, SynthesizedChunk } from "../types/studio";
+import type { AudioExportFormat, ShadowingMuteMode, SynthesizedChunk } from "../types/studio";
 import type { DspWorkerResponse } from "../workers/dspWorker";
 import {
   adjustNaturalSentencePauses,
+  applyShadowingMuteToPcm,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
@@ -70,7 +71,8 @@ export async function processMasterChunksAsync(
   chunks: SynthesizedChunk[],
   globalSpeed: number,
   globalPitch: number,
-  pauseBetweenMs: number
+  pauseBetweenMs: number,
+  shadowingMute: ShadowingMuteMode = "off"
 ): Promise<{
   wavBuffer: ArrayBuffer;
   wavBlob: Blob;
@@ -87,6 +89,7 @@ export async function processMasterChunksAsync(
         kind: c.kind,
         durationSec: c.durationSec,
         wavBuffer: c.wavBuffer ? c.wavBuffer.slice(0) : undefined,
+        cues: c.cues,
       }));
       const transferables = clonedItems
         .map((c) => c.wavBuffer)
@@ -102,6 +105,7 @@ export async function processMasterChunksAsync(
             globalSpeed,
             globalPitch,
             pauseBetweenMs,
+            shadowingMute,
           },
           transferables
         );
@@ -132,10 +136,16 @@ export async function processMasterChunksAsync(
     } else {
       const decoded = decodeWavBufferToPcm(chunk.wavBuffer);
       masterSampleRate = decoded.sampleRate || masterSampleRate;
+      const roleMuted = applyShadowingMuteToPcm(
+        decoded.samples,
+        decoded.sampleRate,
+        chunk.cues,
+        shadowingMute
+      );
       const pauseAdjusted =
         extraPauseMs > 30
-          ? adjustNaturalSentencePauses(decoded.samples, decoded.sampleRate, extraPauseMs * 0.55)
-          : decoded.samples;
+          ? adjustNaturalSentencePauses(roleMuted, decoded.sampleRate, extraPauseMs * 0.55)
+          : roleMuted;
       parts.push(processPcmSpeedAndPitch(pauseAdjusted, decoded.sampleRate, globalSpeed, globalPitch));
 
       const next = chunks[index + 1];

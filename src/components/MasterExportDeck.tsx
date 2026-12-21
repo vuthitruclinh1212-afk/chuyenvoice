@@ -93,6 +93,12 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
   onPlaybackTimeUpdate,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const lastPlaybackRef = useRef<{ time: number; duration: number; wasPlaying: boolean }>({
+    time: 0,
+    duration: 0,
+    wasPlaying: false,
+  });
+  const pendingRestoreTimeRef = useRef<{ time: number; resume: boolean } | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(masterDurationSec);
@@ -102,11 +108,29 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
   }, [masterDurationSec]);
 
   useEffect(() => {
-    setIsPlaying(false);
-    setCurrentTime(0);
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+    const prev = lastPlaybackRef.current;
+    // Preserve playhead position seamlessly when user toggles Luyện nói / Pitch / Acoustic Preset on same track
+    const canPreservePosition =
+      prev.time > 0.2 &&
+      prev.duration > 0 &&
+      masterDurationSec > 0 &&
+      Math.abs(masterDurationSec - prev.duration) < 2.0;
+
+    if (canPreservePosition) {
+      pendingRestoreTimeRef.current = {
+        time: Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)),
+        resume: prev.wasPlaying,
+      };
+      setCurrentTime(Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)));
+    } else {
+      pendingRestoreTimeRef.current = null;
+      setIsPlaying(false);
+      setCurrentTime(0);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      lastPlaybackRef.current = { time: 0, duration: masterDurationSec, wasPlaying: false };
     }
   }, [masterAudioUrl]);
 
@@ -171,6 +195,15 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
     if (!activeCue) {
       return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.32)";
     }
+    const isCueMuted =
+      !activeCue.isTitle &&
+      ((shadowingMute === "mute_male" && activeCue.gender === "male") ||
+        (shadowingMute === "mute_female" && activeCue.gender === "female"));
+
+    if (isCueMuted) {
+      return isPlayed ? "rgba(148, 163, 184, 0.35)" : "rgba(71, 85, 105, 0.25)";
+    }
+
     if (activeCue.isTitle) {
       return isPlayed ? "#FBBF24" : "rgba(251, 191, 36, 0.45)";
     }
@@ -208,20 +241,43 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
         <audio
           ref={audioRef}
           src={masterAudioUrl}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
+          onPlay={() => {
+            setIsPlaying(true);
+            lastPlaybackRef.current.wasPlaying = true;
+          }}
+          onPause={() => {
+            setIsPlaying(false);
+            lastPlaybackRef.current.wasPlaying = false;
+          }}
           onEnded={() => {
             setIsPlaying(false);
             setCurrentTime(0);
+            lastPlaybackRef.current = { time: 0, duration, wasPlaying: false };
             onPlaybackTimeUpdate?.(0);
           }}
           onLoadedMetadata={(e) => {
-            const d = e.currentTarget.duration;
-            if (Number.isFinite(d) && d > 0) setDuration(d);
+            const el = e.currentTarget;
+            const d = el.duration;
+            if (Number.isFinite(d) && d > 0) {
+              setDuration(d);
+              lastPlaybackRef.current.duration = d;
+            }
+            const restore = pendingRestoreTimeRef.current;
+            if (restore) {
+              pendingRestoreTimeRef.current = null;
+              const safeT = Math.min(restore.time, Math.max(0, (Number.isFinite(d) && d > 0 ? d : duration) - 0.1));
+              el.currentTime = safeT;
+              setCurrentTime(safeT);
+              lastPlaybackRef.current.time = safeT;
+              if (restore.resume) {
+                el.play().catch(() => setIsPlaying(false));
+              }
+            }
           }}
           onTimeUpdate={(e) => {
             const t = e.currentTarget.currentTime;
             setCurrentTime(t);
+            lastPlaybackRef.current.time = t;
             onPlaybackTimeUpdate?.(t);
           }}
         />
@@ -393,7 +449,7 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
                   const v = parseInt(e.target.value, 10);
                   onChangeShadowingMute(SHADOWING_STEPS[v]?.mode || "off");
                 }}
-                title="Tắt tiếng vai Nam hoặc vai Nữ để luyện nói Shadowing (tiết kiệm ~50% Token)"
+                title="Tự do tắt tiếng vai Nam hoặc vai Nữ trực tiếp trên bản thu có sẵn (0 Token · không cần tạo lại)"
                 className="siren-slider w-full"
               />
             </div>

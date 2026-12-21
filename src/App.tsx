@@ -222,7 +222,7 @@ export default function App() {
     };
   }, []);
 
-  // Unified real-time zero-token script parser (100% synced with backend!)
+  // Always parse full dialogue with minimal API calls; shadowing mute runs locally (0 tokens!) after synthesis
   const parsedScript = useMemo(
     () =>
       parseScriptUnified(scriptText, {
@@ -236,7 +236,7 @@ export default function App() {
         singleVoice,
         characterVoiceMap,
         characterGenderMap,
-        shadowingMute,
+        shadowingMute: "off",
       }),
     [
       scriptText,
@@ -250,7 +250,6 @@ export default function App() {
       singleVoice,
       characterVoiceMap,
       characterGenderMap,
-      shadowingMute,
     ]
   );
 
@@ -262,12 +261,13 @@ export default function App() {
     const timer = window.setTimeout(async () => {
       setIsProcessingDsp(true);
       try {
-        // Step 1: WSOLA Speed + Anti-aliased Pitch + PauseBetweenMs in background Web Worker
+        // Step 1: Zero-token Shadowing Mute + WSOLA Speed + Anti-aliased Pitch + PauseBetweenMs in background Web Worker
         const dspOut = await processMasterChunksAsync(
           rawChunks,
           globalSpeed,
           globalPitch,
-          pauseBetweenMs
+          pauseBetweenMs,
+          shadowingMute
         );
         if (myVersion !== dspRequestVersionRef.current) return;
 
@@ -297,7 +297,7 @@ export default function App() {
     }, 120);
 
     return () => window.clearTimeout(timer);
-  }, [rawChunks, globalSpeed, globalPitch, pauseBetweenMs, acousticPreset]);
+  }, [rawChunks, globalSpeed, globalPitch, pauseBetweenMs, shadowingMute, acousticPreset]);
 
   // Helper: Insert quick tag into script
   const handleInsertQuickTag = (snippet: string, placeAtStart = false) => {
@@ -450,7 +450,8 @@ export default function App() {
           wavBuffer: result.wavBuffer,
           speakerGender:
             genders.size > 1 ? "mixed" : genders.has("female") ? "female" : "male",
-          cues: chunkCues,
+          // Store chunk-local cues (0..durationSec) so post-synthesis role muting aligns accurately per chunk!
+          cues: result.cues,
         });
 
         cursorSec += result.durationSec;
@@ -465,7 +466,7 @@ export default function App() {
           ? `Đã tái sử dụng bộ nhớ đệm (0 Token mới tiêu thụ)!`
           : `Hoàn tất lồng tiếng trong ${apiCallsMade} lượt gọi API${
               cacheHits > 0 ? ` (${cacheHits} đoạn dùng lại từ đệm)` : ""
-            }. Mọi chỉnh sửa tốc độ, cao độ, nghỉ giữa câu & âm học bên dưới đều tốn 0 Token.`;
+            }. Mọi chỉnh sửa tốc độ, cao độ, nghỉ giữa câu, luyện nói (tắt vai) & âm học bên dưới đều tốn 0 Token.`;
       setStatusBanner(summaryNote);
 
       // Process immediately for auto-saving into IndexedDB history so user never loses a take
@@ -473,7 +474,8 @@ export default function App() {
         builtChunks,
         globalSpeed,
         globalPitch,
-        pauseBetweenMs
+        pauseBetweenMs,
+        shadowingMute
       );
       const mastered = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
 

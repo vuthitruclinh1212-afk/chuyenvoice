@@ -374,13 +374,19 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                   ? "text-purple-300"
                   : "text-emerald-300";
 
+              const isMutedTurn =
+                Boolean(turn.muted) ||
+                (!isTitle &&
+                  ((shadowingMute === "mute_male" && turn.gender === "male") ||
+                    (shadowingMute === "mute_female" && turn.gender === "female")));
+
               return (
                 <div
                   key={item.id}
                   onClick={() => setViewMode("raw")}
                   title="Bấm để chỉnh sửa nội dung câu thoại"
                   className={`rounded-xl border px-4 py-3 transition-all cursor-pointer ${cardClasses} ${
-                    turn.muted ? "opacity-55 border-dashed" : ""
+                    isMutedTurn ? "opacity-55 border-dashed" : ""
                   }`}
                 >
                   <div className="flex items-center justify-between gap-4">
@@ -394,10 +400,10 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                             · {turn.emotionHint}
                           </span>
                         )}
-                        {turn.muted && (
+                        {isMutedTurn && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-semibold text-amber-200">
                             <VolumeX className="w-3 h-3" />
-                            Shadowing: Tắt tiếng (0 Token)
+                            Đang tắt tiếng · 0 Token
                           </span>
                         )}
                       </div>
@@ -421,7 +427,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                     {/* Right side waveform + duration badge matching mockup */}
                     {!isTitle && (
                       <div className="hidden sm:flex items-center gap-3 shrink-0">
-                        {!isNarrator && !turn.muted && (
+                        {!isNarrator && !isMutedTurn && (
                           <MiniSirenWave tone={tone} seed={idx + 3} wide />
                         )}
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#05101A]/85 border border-slate-600/50 text-[11px] font-mono text-slate-200 tabular-nums">
@@ -567,7 +573,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
               <>
                 <span className="text-slate-600">·</span>
                 <span className="text-amber-300 font-semibold">
-                  Shadowing: {shadowingMute === "mute_male" ? "Tắt Nam" : "Tắt Nữ"}
+                  Luyện nói: {shadowingMute === "mute_male" ? "Tắt Nam" : "Tắt Nữ"} (0 Token)
                 </span>
               </>
             )}
