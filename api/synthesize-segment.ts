@@ -310,7 +310,6 @@ function buildCompactTurnStyle(turn: ParsedTurnPayload, baseStyle: string): stri
   const parts: string[] = [];
   if (turn.isTitle) parts.push("Clear title announcement");
   if (turn.emotionHint) parts.push(String(turn.emotionHint).slice(0, 24));
-  if (turn.postSilenceSec && turn.postSilenceSec > 0) parts.push("pause clearly at end");
   if (baseStyle) parts.push(baseStyle);
   return parts.join(", ").slice(0, 76) || "Natural expressive";
 }
@@ -464,13 +463,18 @@ async function synthesizeSpeechPiece(
     const voice1: VoiceId = distinctVoices[0];
     const voice2: VoiceId = distinctVoices[1];
 
-    const multiParts = piece.turns.map((t) => ({
-      text: ensureTerminalPunctuation(t.cleanText),
-      speechMetadata: {
-        speaker: t.voiceName === voice2 ? "Speaker2" : "Speaker1",
-        style: buildCompactTurnStyle(t, compactStyle),
-      },
-    }));
+    const multiParts = piece.turns.map((t, idx) => {
+      const hasBreakAfter =
+        idx < piece.turns.length - 1 && Boolean(t.postSilenceSec && t.postSilenceSec > 0);
+      const spoken = ensureTerminalPunctuation(t.cleanText);
+      return {
+        text: hasBreakAfter ? `${spoken} <break time="3s"/>` : spoken,
+        speechMetadata: {
+          speaker: t.voiceName === voice2 ? "Speaker2" : "Speaker1",
+          style: buildCompactTurnStyle(t, compactStyle),
+        },
+      };
+    });
 
     const modelsToTry = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
     for (let i = 0; i < modelsToTry.length; i++) {
@@ -517,12 +521,17 @@ async function synthesizeSpeechPiece(
         ? piece.primaryVoice
         : distinctVoices[0] || singleVoice;
 
-    const singleParts = piece.turns.map((t) => ({
-      text: ensureTerminalPunctuation(t.cleanText),
-      speechMetadata: {
-        style: buildCompactTurnStyle(t, compactStyle),
-      },
-    }));
+    const singleParts = piece.turns.map((t, idx) => {
+      const hasBreakAfter =
+        idx < piece.turns.length - 1 && Boolean(t.postSilenceSec && t.postSilenceSec > 0);
+      const spoken = ensureTerminalPunctuation(t.cleanText);
+      return {
+        text: hasBreakAfter ? `${spoken} <break time="3s"/>` : spoken,
+        speechMetadata: {
+          style: buildCompactTurnStyle(t, compactStyle),
+        },
+      };
+    });
 
     const singleAttempts = [
       { model: "gemini-3.8-flash-lite-tts", wait: 0 },
@@ -586,6 +595,7 @@ function computeServerTurnWeight(turn: ParsedTurnPayload): number {
   const words = nonCjkText ? nonCjkText.split(/\s+/).filter(Boolean) : [];
   const nonCjkCharCount = nonCjkText.replace(/\s+/g, "").length;
 
+  // Weight pure spoken articulation (since silence pauses are stripped by Active-Speech timeline)
   const internalCommas = (txt.match(/[,;、，；：]/g) || []).length;
   const bodyWithoutLastChar = txt.length > 1 ? txt.slice(0, -1) : "";
   const internalSentences = (bodyWithoutLastChar.match(/[.!?。！？…]/g) || []).length;
@@ -594,12 +604,12 @@ function computeServerTurnWeight(turn: ParsedTurnPayload): number {
     cjkCount * 2.2 +
     words.length * 1.45 +
     nonCjkCharCount * 0.24 +
-    internalCommas * 1.4 +
-    internalSentences * 2.9;
+    internalCommas * 0.28 +
+    internalSentences * 0.52;
 
-  if (turn.isTitle) units = units * 1.15 + 2.5;
-  if (turn.gender === "male") units *= 1.05;
-  else if (turn.gender === "female") units *= 0.96;
+  if (turn.isTitle) units = units * 1.1 + 1.5;
+  if (turn.gender === "male") units *= 1.04;
+  else if (turn.gender === "female") units *= 0.97;
   return Math.max(4, units);
 }
 
@@ -709,19 +719,6 @@ function alignTurnsToPcmBoundaries(
     return Array.from({ length: boundaryCount }, (_, b) => ((b + 1) / turns.length) * totalSec);
   }
 
-  const fixedGapSec = Math.min(0.95, (totalSec * 0.42) / Math.max(1, boundaryCount));
-  const pureSpeechBudgetSec = Math.max(totalSec * 0.35, totalSec - boundaryCount * fixedGapSec);
-  const weights = turns.map((t) => computeServerTurnWeight(t));
-  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
-
-  const estSamples: number[] = [];
-  let cursorSec = 0;
-  for (let b = 0; b < boundaryCount; b++) {
-    cursorSec += (weights[b] / totalWeight) * pureSpeechBudgetSec + fixedGapSec * 0.5;
-    estSamples.push(Math.max(0, Math.min(samples.length, Math.round(cursorSec * sampleRate))));
-    cursorSec += fixedGapSec * 0.5;
-  }
-
   const hop = Math.max(1, Math.floor(sampleRate * 0.01));
   const win = Math.max(hop, Math.floor(sampleRate * 0.02));
   const frameCount = Math.max(1, Math.floor((samples.length - win) / hop));
@@ -776,11 +773,64 @@ function alignTurnsToPcmBoundaries(
     mergedRuns.push({ ...run });
   }
 
+  // Build Active-Speech-Only cumulative timeline (strips leading/trailing silence & >=120ms pauses)
+  const isGapFrame = new Uint8Array(frameCount);
+  let firstVoicedFrame = 0;
+  while (firstVoicedFrame < frameCount && rmsArr[firstVoicedFrame] <= quietThreshold) {
+    isGapFrame[firstVoicedFrame] = 1;
+    firstVoicedFrame++;
+  }
+  let lastVoicedFrame = frameCount - 1;
+  while (lastVoicedFrame > firstVoicedFrame && rmsArr[lastVoicedFrame] <= quietThreshold) {
+    isGapFrame[lastVoicedFrame] = 1;
+    lastVoicedFrame--;
+  }
+  for (const run of mergedRuns) {
+    if (run.endFrame - run.startFrame >= 12) {
+      for (let f = run.startFrame; f < run.endFrame; f++) {
+        isGapFrame[f] = 1;
+      }
+    }
+  }
+
+  const frameSec = hop / sampleRate;
+  const cumActiveSec = new Float32Array(frameCount + 1);
+  for (let f = 0; f < frameCount; f++) {
+    cumActiveSec[f + 1] = cumActiveSec[f] + (isGapFrame[f] ? 0 : frameSec);
+  }
+  const rawTotalActive = cumActiveSec[frameCount];
+  const totalActiveSec = rawTotalActive > 0.1 ? rawTotalActive : totalSec;
+
+  const weights = turns.map((t) => computeServerTurnWeight(t));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const expectedTurnActiveSec = weights.map((w) => (w / totalWeight) * totalActiveSec);
+  const estActiveSec: number[] = [];
+  let accActive = 0;
+  for (let b = 0; b < boundaryCount; b++) {
+    accActive += expectedTurnActiveSec[b];
+    estActiveSec.push(accActive);
+  }
+
+  const activeSecToSample = (targetActive: number): number => {
+    if (rawTotalActive <= 0.1) {
+      return Math.max(0, Math.min(samples.length, Math.round((targetActive / totalActiveSec) * samples.length)));
+    }
+    let lo = 0;
+    let hi = frameCount;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumActiveSec[mid] < targetActive) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, Math.min(samples.length, lo * hop));
+  };
+
   const edgeMarginFrames = Math.min(Math.floor(frameCount * 0.08), 22);
   interface ServerValley {
     startSample: number;
     endSample: number;
     centerSample: number;
+    activeSpeechSec: number;
     durationSec: number;
     minRms: number;
     leftSig: ServerVoiceSig | null;
@@ -814,10 +864,13 @@ function alignTurnsToPcmBoundaries(
       Math.floor(sampleRate * 0.02)
     );
     const centerSample = Math.max(startSample + innerPad, Math.min(endSample - innerPad, rawCenter));
+    const centerFrame = Math.max(0, Math.min(frameCount, Math.round(centerSample / hop)));
     allValleys.push({
       startSample,
       endSample,
       centerSample,
+      activeSpeechSec:
+        rawTotalActive > 0.1 ? cumActiveSec[centerFrame] : (centerSample / samples.length) * totalActiveSec,
       durationSec: (endSample - startSample) / sampleRate,
       minRms,
       leftSig: null,
@@ -846,7 +899,7 @@ function alignTurnsToPcmBoundaries(
     }
   }
 
-  const maxTurnDriftSec = Math.max(2.6, Math.min(7.5, totalSec * 0.36));
+  const maxActiveDriftSec = Math.max(1.8, Math.min(5.5, totalActiveSec * 0.28));
 
   if (valleys.length >= boundaryCount) {
     const V = valleys.length;
@@ -857,24 +910,26 @@ function alignTurnsToPcmBoundaries(
 
     const scoreValley = (b: number, v: number): number => {
       const val = valleys[v];
-      const distSec = Math.abs(val.centerSample - estSamples[b]) / sampleRate;
+      const activeDistSec = Math.abs(val.activeSpeechSec - estActiveSec[b]);
       let distCost: number;
-      if (distSec <= 1.5) {
-        distCost = distSec * 0.45;
-      } else if (distSec <= maxTurnDriftSec) {
-        distCost = 1.5 * 0.45 + (distSec - 1.5) * 0.95;
+      if (activeDistSec <= 1.0) {
+        distCost = activeDistSec * 1.35;
+      } else if (activeDistSec <= maxActiveDriftSec) {
+        distCost = 1.0 * 1.35 + (activeDistSec - 1.0) * 2.5;
       } else {
-        distCost = 1.5 * 0.45 + (maxTurnDriftSec - 1.5) * 0.95 + (distSec - maxTurnDriftSec) * 3.8;
+        distCost =
+          1.0 * 1.35 + (maxActiveDriftSec - 1.0) * 2.5 + (activeDistSec - maxActiveDriftSec) * 4.6;
       }
 
       let durTerm = 0;
-      if (val.durationSec < 0.22) durTerm = 1.9;
-      else if (val.durationSec < 0.45) durTerm = -(val.durationSec * 2.4);
-      else if (val.durationSec < 0.8) durTerm = -(val.durationSec * 4.4 + 1.5);
-      else durTerm = -(Math.min(1.6, val.durationSec) * 5.2 + 3.2);
+      if (val.durationSec < 0.22) durTerm = 2.2;
+      else if (val.durationSec < 0.45) durTerm = -(val.durationSec * 1.2);
+      else if (val.durationSec < 0.85) durTerm = -(0.54 + (val.durationSec - 0.45) * 2.2);
+      else durTerm = -(1.42 + Math.min(1.4, val.durationSec - 0.85) * 1.8);
 
-      if ((turns[b].postSilenceSec || 0) > 0 && val.durationSec >= 0.65) {
-        durTerm -= 1.4;
+      if ((turns[b].postSilenceSec || 0) > 0) {
+        if (val.durationSec >= 1.25) durTerm -= 1.8;
+        else if (val.durationSec >= 0.75) durTerm -= 0.9;
       }
 
       let speakerTerm = 0;
@@ -907,11 +962,12 @@ function alignTurnsToPcmBoundaries(
         }
       }
 
-      return distCost + val.minRms * 15.0 + durTerm + speakerTerm;
+      return distCost + val.minRms * 12.0 + durTerm + speakerTerm;
     };
 
     for (let v = 0; v <= V - B; v++) {
-      dp[0][v] = scoreValley(0, v);
+      const spanDiff0 = Math.abs(valleys[v].activeSpeechSec - expectedTurnActiveSec[0]);
+      dp[0][v] = scoreValley(0, v) + spanDiff0 * 0.65;
     }
     for (let b = 1; b < B; b++) {
       for (let v = b; v <= V - (B - b); v++) {
@@ -921,7 +977,12 @@ function alignTurnsToPcmBoundaries(
         for (let pv = b - 1; pv < v; pv++) {
           if (dp[b - 1][pv] >= INF * 0.5) continue;
           if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.22) continue;
-          const cand = dp[b - 1][pv] + unary;
+          const spanActive = valleys[v].activeSpeechSec - valleys[pv].activeSpeechSec;
+          if (spanActive < 0.12 && valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.35) {
+            continue;
+          }
+          const spanCost = Math.abs(spanActive - expectedTurnActiveSec[b]) * 0.65;
+          const cand = dp[b - 1][pv] + unary + spanCost;
           if (cand < bestScore) {
             bestScore = cand;
             bestPrev = pv;
@@ -953,7 +1014,7 @@ function alignTurnsToPcmBoundaries(
     }
   }
 
-  return estSamples.map((s) => s / sampleRate);
+  return estActiveSec.map((a) => activeSecToSample(a) / sampleRate);
 }
 
 function buildCuesForSpeechPiece(
@@ -1126,7 +1187,10 @@ export default async function handler(req: any, res: any) {
         },
       ];
       const turnsSig = sanitizedTurns
-        .map((t) => `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.emotionHint || ""}:${t.cleanText}`)
+        .map(
+          (t) =>
+            `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}:${t.emotionHint || ""}:${t.cleanText}`
+        )
         .join("||");
       cacheKey = `batch|${safeMode}|${chosenSingle}|${compactStyle}|${turnsSig}`;
     } else {

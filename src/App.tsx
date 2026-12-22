@@ -409,7 +409,7 @@ export default function App() {
           singleVoice,
           stylePrompt,
           ...speechPiece.turns.map(
-            (t) => `${t.voiceName}|${t.isTitle ? 1 : 0}|${t.emotionHint}|${t.cleanText}`
+            (t) => `${t.voiceName}|${t.isTitle ? 1 : 0}|${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}|${t.emotionHint}|${t.cleanText}`
           ),
         ].join("::");
 

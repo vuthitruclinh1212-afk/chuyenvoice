@@ -732,7 +732,16 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       !turn.isTitle &&
       prevTurn.emotionHint === turn.emotionHint
     ) {
-      prevTurn.cleanText = `${prevTurn.cleanText} ${turn.cleanText}`;
+      const prevTrimmed = prevTurn.cleanText.trim();
+      const hasTerminal = /[.!?…;。！？；,，:：\-—]$/.test(prevTrimmed);
+      const nextStartsSentence = /^[A-ZÀ-Ỹ\u4e00-\u9fff0-9]/.test(turn.cleanText.trim());
+      const joinSep =
+        !hasTerminal && nextStartsSentence
+          ? /[\u4e00-\u9fff]$/.test(prevTrimmed)
+            ? "。"
+            : ". "
+          : " ";
+      prevTurn.cleanText = `${prevTrimmed}${joinSep}${turn.cleanText}`;
     } else {
       activeTurns.push({ ...turn, voiceName: effectiveVoice });
       if (!activeVoices.includes(effectiveVoice)) {
