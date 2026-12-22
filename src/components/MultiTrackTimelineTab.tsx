@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   AmbientBgmId,
+  BuiltinSfxCategory,
   BuiltinSfxId,
   HistoryRecordMeta,
   MultiTrackClip,
@@ -25,6 +26,7 @@ import {
   decodeUploadedAudioToMonoFloat,
   generateBuiltinAmbientLoop,
   getBuiltinSfxWavBuffer,
+  SFX_CATEGORY_LABELS,
 } from "../utils/ambientSfxEngine";
 import {
   buildPassiveLoopWavBlob,
@@ -404,26 +406,53 @@ export const MultiTrackTimelineTab: React.FC<MultiTrackTimelineTabProps> = ({
                 Nạp lại từ Kịch Bản
               </button>
 
-              {BUILTIN_SFX_LIBRARY.map((sfx) => (
-                <button
-                  key={sfx.id}
-                  type="button"
-                  onClick={() => handleAddBuiltinSfxClip(sfx.id)}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#071D1E] hover:bg-[#0C3031] border border-emerald-400/35 text-[11px] font-semibold text-emerald-200 cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  {sfx.label}
-                </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => handleAddBuiltinBgmClip("rain")}
-                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#111936] hover:bg-[#1B2752] border border-purple-400/35 text-[11px] font-semibold text-purple-200 cursor-pointer"
+              <select
+                aria-label="Chọn hiệu ứng SFX tích hợp để chèn vào track"
+                defaultValue=""
+                onChange={(e) => {
+                  const val = e.target.value as BuiltinSfxId;
+                  if (val) {
+                    handleAddBuiltinSfxClip(val);
+                    e.target.value = "";
+                  }
+                }}
+                className="px-2 py-1.5 rounded-lg bg-[#071D1E] hover:bg-[#0C3031] border border-emerald-400/40 text-[11px] font-semibold text-emerald-200 cursor-pointer max-w-[220px]"
               >
-                <Plus className="w-3 h-3" />
-                Nền Mưa
-              </button>
+                <option value="" disabled className="bg-[#081622]">
+                  + Chèn SFX sẵn (20 hiệu ứng)...
+                </option>
+                {(Object.keys(SFX_CATEGORY_LABELS) as BuiltinSfxCategory[]).map((cat) => (
+                  <optgroup key={cat} label={SFX_CATEGORY_LABELS[cat]} className="bg-[#081622] text-amber-200">
+                    {BUILTIN_SFX_LIBRARY.filter((sfx) => sfx.category === cat).map((sfx) => (
+                      <option key={sfx.id} value={sfx.id} className="bg-[#081622] text-slate-100">
+                        {sfx.label} ({sfx.durationSec.toFixed(1)}s)
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              <select
+                aria-label="Chọn nhạc nền tích hợp để chèn vào track"
+                defaultValue=""
+                onChange={(e) => {
+                  const val = e.target.value as Exclude<AmbientBgmId, "none" | "custom">;
+                  if (val) {
+                    handleAddBuiltinBgmClip(val);
+                    e.target.value = "";
+                  }
+                }}
+                className="px-2 py-1.5 rounded-lg bg-[#111936] hover:bg-[#1B2752] border border-purple-400/40 text-[11px] font-semibold text-purple-200 cursor-pointer max-w-[210px]"
+              >
+                <option value="" disabled className="bg-[#081622]">
+                  + Chèn nhạc nền sẵn (13 loại)...
+                </option>
+                {AMBIENT_BGM_LIBRARY.filter((b) => b.id !== "none" && b.id !== "custom").map((b) => (
+                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
+                    {b.label}
+                  </option>
+                ))}
+              </select>
 
               <input
                 ref={customClipInputRef}

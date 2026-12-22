@@ -22,7 +22,7 @@ import {
   SubtitleCue,
   VoiceSynthesisMode,
 } from "../types/studio";
-import { AMBIENT_BGM_LIBRARY } from "../utils/ambientSfxEngine";
+import { AMBIENT_BGM_LIBRARY, getBuiltinBgmWavBuffer } from "../utils/ambientSfxEngine";
 import { formatTimecode } from "../utils/audioEngine";
 import { computeScaledCues } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
@@ -132,6 +132,45 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
     const [isPlaying, setIsPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(masterDurationSec);
+    const [isPreviewingBgm, setIsPreviewingBgm] = useState(false);
+    const bgmPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+    const bgmPreviewUrlRef = useRef<string | null>(null);
+
+    const stopBgmPreview = () => {
+      if (bgmPreviewAudioRef.current) {
+        bgmPreviewAudioRef.current.pause();
+        bgmPreviewAudioRef.current.src = "";
+        bgmPreviewAudioRef.current = null;
+      }
+      if (bgmPreviewUrlRef.current) {
+        URL.revokeObjectURL(bgmPreviewUrlRef.current);
+        bgmPreviewUrlRef.current = null;
+      }
+      setIsPreviewingBgm(false);
+    };
+
+    const toggleBgmPreview = () => {
+      if (bgmId === "none" || bgmId === "custom") return;
+      if (isPreviewingBgm) {
+        stopBgmPreview();
+        return;
+      }
+      stopBgmPreview();
+      const wav = getBuiltinBgmWavBuffer(bgmId, 24000);
+      const blob = new Blob([wav], { type: "audio/wav" });
+      const url = URL.createObjectURL(blob);
+      bgmPreviewUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.loop = true;
+      audio.volume = Math.min(1, Math.max(0.2, bgmVolume * 2.2));
+      bgmPreviewAudioRef.current = audio;
+      audio.onended = () => stopBgmPreview();
+      audio.play().then(() => setIsPreviewingBgm(true)).catch(() => stopBgmPreview());
+    };
+
+    useEffect(() => {
+      return () => stopBgmPreview();
+    }, [bgmId]);
 
   useEffect(() => {
     setDuration(masterDurationSec);
@@ -547,14 +586,61 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
                   bgmFileInputRef.current?.click();
                 }
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-cyan-500/35 text-[11px] font-semibold text-cyan-100 focus:outline-none cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-cyan-500/35 text-[11px] font-semibold text-cyan-100 focus:outline-none cursor-pointer max-w-[260px]"
             >
-              {AMBIENT_BGM_LIBRARY.map((b) => (
-                <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
-                  {b.label}
-                </option>
-              ))}
+              <option value="none" className="bg-[#081622] text-slate-100">
+                Không nhạc nền
+              </option>
+              <optgroup label="Âm nhạc & Nhịp điệu" className="bg-[#081622] text-emerald-300">
+                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "music").map((b) => (
+                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Thiên nhiên & Thời tiết" className="bg-[#081622] text-cyan-300">
+                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "nature").map((b) => (
+                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Tập trung & Đời sống" className="bg-[#081622] text-amber-300">
+                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "focus").map((b) => (
+                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+              <option value="custom" className="bg-[#081622] text-slate-100">
+                Tải file âm thanh riêng...
+              </option>
             </select>
+
+            {bgmId !== "none" && bgmId !== "custom" && (
+              <button
+                type="button"
+                onClick={toggleBgmPreview}
+                title={AMBIENT_BGM_LIBRARY.find((b) => b.id === bgmId)?.description}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  isPreviewingBgm
+                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100"
+                    : "bg-[#081D2C] hover:bg-[#0E2C42] border-cyan-500/35 text-cyan-200"
+                }`}
+              >
+                {isPreviewingBgm ? (
+                  <>
+                    <Pause className="w-3 h-3" />
+                    Dừng thử
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3" />
+                    Nghe thử
+                  </>
+                )}
+              </button>
+            )}
 
             <input
               ref={bgmFileInputRef}
@@ -610,6 +696,11 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
               </>
             )}
           </div>
+          {bgmId !== "none" && (
+            <div className="text-[10.5px] text-slate-400">
+              {AMBIENT_BGM_LIBRARY.find((b) => b.id === bgmId)?.description}
+            </div>
+          )}
         </div>
 
         {/* Right: Filename + Quality Format + Save / SRT / Single Master Download */}

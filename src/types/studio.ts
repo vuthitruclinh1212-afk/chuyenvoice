@@ -39,9 +39,48 @@ export type AcousticPresetId =
 
 export type AcousticPresetCategory = "studio" | "space" | "fx";
 
-export type BuiltinSfxId = "door_open" | "page_turn" | "bell" | "applause";
+export type BuiltinSfxCategory = "transition" | "life" | "drama" | "nature";
 
-export type AmbientBgmId = "none" | "soft_music" | "rain" | "ocean" | "custom";
+export type BuiltinSfxId =
+  | "whoosh"
+  | "bell_ding"
+  | "page_turn"
+  | "camera_shutter"
+  | "clock_tick"
+  | "door_knock"
+  | "door_creak"
+  | "footsteps"
+  | "keyboard_typing"
+  | "pouring_liquid"
+  | "dramatic_boom"
+  | "applause"
+  | "record_scratch"
+  | "pop_bubble"
+  | "heartbeat"
+  | "distant_thunder"
+  | "howling_wind"
+  | "wind_chimes"
+  | "magic_sparkle"
+  | "water_drop"
+  | "door_open"
+  | "bell";
+
+export type AmbientBgmId =
+  | "none"
+  | "soft_music"
+  | "rain"
+  | "ocean"
+  | "rain_window"
+  | "ocean_breeze"
+  | "lofi_chill"
+  | "fireplace"
+  | "forest_stream"
+  | "soft_piano"
+  | "coffee_shop"
+  | "deep_pad"
+  | "night_crickets"
+  | "brown_white_noise"
+  | "custom";
 
 export type StudioTab = "script" | "cast" | "master" | "history" | "voices" | "studio_pro";
 

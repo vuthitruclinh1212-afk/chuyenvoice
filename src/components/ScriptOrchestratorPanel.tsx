@@ -16,6 +16,7 @@ import {
   Globe,
 } from "lucide-react";
 import {
+  BuiltinSfxCategory,
   EMOTION_PRESETS,
   LANGUAGE_META,
   ShadowingMuteMode,
@@ -25,7 +26,11 @@ import {
   importScriptFromFileContent,
   type ParsedScriptStructure,
 } from "../shared/scriptParser";
-import { BUILTIN_SFX_LIBRARY, getBuiltinSfxWavBuffer } from "../utils/ambientSfxEngine";
+import {
+  BUILTIN_SFX_LIBRARY,
+  getBuiltinSfxWavBuffer,
+  SFX_CATEGORY_LABELS,
+} from "../utils/ambientSfxEngine";
 import { formatTimecode } from "../utils/audioEngine";
 import { SAMPLE_SCRIPTS } from "../data/sampleScripts";
 import { MiniSirenWave } from "./SirenChrome";
@@ -77,6 +82,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
   const [showSamples, setShowSamples] = useState(false);
   const [showCustomPause, setShowCustomPause] = useState(false);
   const [showSfxMenu, setShowSfxMenu] = useState(false);
+  const [sfxCategoryFilter, setSfxCategoryFilter] = useState<BuiltinSfxCategory | "all">("all");
   const [customPauseSec, setCustomPauseSec] = useState("10");
   const [autoInsertParagraphPause, setAutoInsertParagraphPause] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -250,40 +256,92 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 + Âm thanh SFX
               </button>
               {showSfxMenu && (
-                <div className="absolute right-0 mt-1.5 w-72 z-30 rounded-xl bg-[#071622] border border-cyan-400/45 shadow-2xl p-2 space-y-1">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Hiệu ứng có sẵn · 0 Token API
-                  </div>
-                  {BUILTIN_SFX_LIBRARY.map((sfx) => (
-                    <div
-                      key={sfx.id}
-                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-cyan-500/10"
+                <div className="absolute right-0 mt-1.5 w-80 sm:w-96 z-30 rounded-xl bg-[#071622] border border-cyan-400/45 shadow-2xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                      20 Âm thanh SFX tự nhiên · 0 Token API
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSfxMenu(false)}
+                      className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
                     >
+                      Đóng
+                    </button>
+                  </div>
+
+                  {/* Category Filter Bar */}
+                  <div className="flex flex-wrap gap-1 px-0.5">
+                    {(
+                      [
+                        { key: "all", label: "Tất cả (20)" },
+                        { key: "transition", label: "Chuyển cảnh" },
+                        { key: "life", label: "Đời sống" },
+                        { key: "drama", label: "Kịch tính" },
+                        { key: "nature", label: "Thiên nhiên" },
+                      ] as const
+                    ).map((tab) => (
                       <button
+                        key={tab.key}
                         type="button"
-                        onClick={() => {
-                          handleQuickInsert(sfx.tag);
-                          setShowSfxMenu(false);
-                        }}
-                        className="flex-1 text-left cursor-pointer"
+                        onClick={() => setSfxCategoryFilter(tab.key)}
+                        className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                          sfxCategoryFilter === tab.key
+                            ? "bg-cyan-500/25 text-cyan-100 border border-cyan-400/45"
+                            : "bg-[#05101A] text-slate-400 hover:text-slate-200 border border-slate-700/70"
+                        }`}
                       >
-                        <div className="text-xs font-semibold text-slate-100">
-                          {sfx.tag}{" "}
-                          <span className="text-[10px] text-cyan-300 font-mono">
-                            ({sfx.durationSec.toFixed(1)}s)
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400">{sfx.description}</div>
+                        {tab.label}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => playSfxPreview(sfx.id)}
-                        className="px-2 py-1 rounded bg-[#05101A] border border-cyan-500/30 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Nghe
-                      </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto pr-1 space-y-2">
+                    {(Object.keys(SFX_CATEGORY_LABELS) as BuiltinSfxCategory[])
+                      .filter((cat) => sfxCategoryFilter === "all" || sfxCategoryFilter === cat)
+                      .map((cat) => {
+                        const items = BUILTIN_SFX_LIBRARY.filter((s) => s.category === cat);
+                        return (
+                          <div key={cat} className="space-y-1">
+                            <div className="px-1.5 pt-1 text-[10px] font-bold text-amber-300/90 uppercase tracking-wide">
+                              {SFX_CATEGORY_LABELS[cat]}
+                            </div>
+                            {items.map((sfx) => (
+                              <div
+                                key={sfx.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-cyan-500/10"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleQuickInsert(sfx.tag);
+                                    setShowSfxMenu(false);
+                                  }}
+                                  className="flex-1 text-left cursor-pointer min-w-0"
+                                >
+                                  <div className="text-xs font-semibold text-slate-100 truncate">
+                                    {sfx.tag}{" "}
+                                    <span className="text-[10px] text-cyan-300 font-mono">
+                                      ({sfx.durationSec.toFixed(1)}s)
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 line-clamp-1">
+                                    {sfx.description}
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => playSfxPreview(sfx.id)}
+                                  className="px-2 py-1 rounded bg-[#05101A] border border-cyan-500/30 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  Nghe
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                  </div>
                 </div>
               )}
             </div>
@@ -572,7 +630,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
             Mẹo: Dùng <code className="text-amber-300">[Tựa đề]</code>,{" "}
             <code className="text-emerald-300">Tên nhân vật (cảm xúc):</code>,{" "}
             <code className="text-cyan-300">[Nghỉ 2s]</code> và{" "}
-            <code className="text-emerald-300">[Mở cửa] [Lật sách] [Chuông] [Vỗ tay]</code> (0 Token).
+            <code className="text-emerald-300">[Vuốt chuyển cảnh] [Ting] [Lật sách] [Gõ cửa] [Sấm rền]...</code> (20 SFX · 0 Token).
           </p>
         </div>
       )}

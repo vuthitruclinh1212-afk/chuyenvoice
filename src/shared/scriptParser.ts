@@ -40,7 +40,7 @@ export const SILENCE_TAG_REGEX =
   /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
 
 export const SFX_TAG_REGEX =
-  /\[(?:(?:tiếng|tieng|âm thanh|am thanh|sfx)\s+)?(mở cửa|mo cua|door\s*open|door|lật sách|lat sach|trang sách|trang sach|page\s*turn|page\s*flip|chuông|chuong|reng chuông|reng chuong|bell|chime|vỗ tay|vo tay|applause|clap)\]/gi;
+  /\[(?:(?:tiếng|tieng|âm thanh|am thanh|hiệu ứng|hieu ung|sfx)\s+)?(vuốt chuyển cảnh|vuot chuyen canh|chuyển cảnh|chuyen canh|vuốt|vuot|whoosh|swoosh|ting|điểm nhấn|diem nhan|bell\s*ding|chuông|chuong|reng chuông|reng chuong|bell|chime|lật sách|lat sach|lật trang|lat trang|trang sách|trang sach|page\s*turn|page\s*flip|máy ảnh|may anh|bấm máy|bam may|chụp ảnh|chup anh|camera\s*shutter|shutter|đồng hồ|dong ho|tích tắc|tich tac|clock\s*tick(?:ing)?|tick\s*tock|gõ cửa|go cua|door\s*knock|knock|cửa kẽo kẹt|cua keo ket|kẽo kẹt|keo ket|creaking\s*door|door\s*creak|mở cửa|mo cua|door\s*open|door|bước chân|buoc chan|footsteps?|steps|gõ phím|go phim|bàn phím|ban phim|keyboard|typing|rót nước|rot nuoc|rót trà|rot tra|pouring(?:\s*liquid|\s*water|\s*tea)?|trống trầm|trong tram|kịch tính|kich tinh|dramatic\s*boom|bass\s*drop|boom|vỗ tay|vo tay|applause|clap|đĩa than|dia than|kéo đĩa|keo dia|record\s*scratch|scratch|bộp ý tưởng|bop y tuong|nảy ý tưởng|nay y tuong|bộp|bop|pop|bubble|nhịp tim|nhip tim|tim đập|tim dap|heartbeat|thump|sấm rền|sam ren|tiếng sấm|tieng sam|thunder|gió rít|gio rit|gió thổi|gio thoi|howling\s*wind|wind|chuông gió|chuong gio|wind\s*chimes?|chimes|phép thuật|phep thuat|lấp lánh|lap lanh|magic(?:\s*sparkle)?|sparkle|giọt nước|giot nuoc|văng nước|vang nuoc|water\s*drop|splash)\]/gi;
 
 export const COMBINED_INLINE_EVENT_REGEX = new RegExp(
   `${SILENCE_TAG_REGEX.source}|${SFX_TAG_REGEX.source}`,
@@ -48,10 +48,29 @@ export const COMBINED_INLINE_EVENT_REGEX = new RegExp(
 );
 
 export const SFX_DURATION_MAP: Record<BuiltinSfxId, { label: string; durationSec: number }> = {
-  door_open: { label: "Tiếng mở cửa", durationSec: 1.05 },
-  page_turn: { label: "Tiếng lật sách", durationSec: 0.72 },
-  bell: { label: "Tiếng chuông", durationSec: 1.45 },
-  applause: { label: "Tiếng vỗ tay", durationSec: 2.1 },
+  whoosh: { label: "Vuốt chuyển cảnh", durationSec: 0.72 },
+  bell_ding: { label: "Tiếng ting điểm nhấn", durationSec: 1.45 },
+  page_turn: { label: "Lật trang sách", durationSec: 0.78 },
+  camera_shutter: { label: "Bấm máy ảnh", durationSec: 0.42 },
+  clock_tick: { label: "Đồng hồ tích tắc", durationSec: 2.0 },
+  door_knock: { label: "Tiếng gõ cửa", durationSec: 1.15 },
+  door_creak: { label: "Cửa gỗ kẽo kẹt", durationSec: 1.45 },
+  footsteps: { label: "Tiếng bước chân", durationSec: 1.85 },
+  keyboard_typing: { label: "Gõ bàn phím", durationSec: 1.65 },
+  pouring_liquid: { label: "Rót nước / Rót trà", durationSec: 1.85 },
+  dramatic_boom: { label: "Trống trầm kịch tính", durationSec: 1.9 },
+  applause: { label: "Tiếng vỗ tay", durationSec: 2.2 },
+  record_scratch: { label: "Kéo đĩa than", durationSec: 0.72 },
+  pop_bubble: { label: "Bộp nảy ý tưởng", durationSec: 0.38 },
+  heartbeat: { label: "Nhịp tim đập", durationSec: 1.95 },
+  distant_thunder: { label: "Sấm rền từ xa", durationSec: 2.8 },
+  howling_wind: { label: "Gió rít nhẹ", durationSec: 2.6 },
+  wind_chimes: { label: "Tiếng chuông gió", durationSec: 2.3 },
+  magic_sparkle: { label: "Phép thuật lấp lánh", durationSec: 1.75 },
+  water_drop: { label: "Giọt nước / Văng nước", durationSec: 1.25 },
+  // Legacy aliases
+  door_open: { label: "Cửa gỗ kẽo kẹt", durationSec: 1.45 },
+  bell: { label: "Tiếng ting điểm nhấn", durationSec: 1.45 },
 };
 
 export function resolveBuiltinSfxId(rawKeyword: string): BuiltinSfxId | null {
@@ -59,12 +78,30 @@ export function resolveBuiltinSfxId(rawKeyword: string): BuiltinSfxId | null {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
     .replace(/\s+/g, " ")
     .trim();
-  if (k.includes("mo cua") || k.includes("door")) return "door_open";
-  if (k.includes("lat sach") || k.includes("trang sach") || k.includes("page")) return "page_turn";
-  if (k.includes("chuong") || k.includes("bell") || k.includes("chime")) return "bell";
+
+  if (k.includes("chuong gio") || k.includes("wind chime") || k.includes("chimes")) return "wind_chimes";
+  if (k.includes("vuot") || k.includes("chuyen canh") || k.includes("whoosh") || k.includes("swoosh")) return "whoosh";
+  if (k.includes("ting") || k.includes("diem nhan") || k.includes("chuong") || k.includes("bell") || k.includes("chime")) return "bell_ding";
+  if (k.includes("lat sach") || k.includes("lat trang") || k.includes("trang sach") || k.includes("page")) return "page_turn";
+  if (k.includes("may anh") || k.includes("bam may") || k.includes("chup anh") || k.includes("shutter")) return "camera_shutter";
+  if (k.includes("dong ho") || k.includes("tich tac") || k.includes("clock") || k.includes("tick")) return "clock_tick";
+  if (k.includes("go cua") || k.includes("knock")) return "door_knock";
+  if (k.includes("keo ket") || k.includes("creak") || k.includes("mo cua") || k.includes("door")) return "door_creak";
+  if (k.includes("buoc chan") || k.includes("footstep") || k.includes("steps")) return "footsteps";
+  if (k.includes("go phim") || k.includes("ban phim") || k.includes("keyboard") || k.includes("typing")) return "keyboard_typing";
+  if (k.includes("rot nuoc") || k.includes("rot tra") || k.includes("pour")) return "pouring_liquid";
+  if (k.includes("trong tram") || k.includes("kich tinh") || k.includes("boom") || k.includes("bass drop")) return "dramatic_boom";
   if (k.includes("vo tay") || k.includes("applause") || k.includes("clap")) return "applause";
+  if (k.includes("dia than") || k.includes("keo dia") || k.includes("scratch")) return "record_scratch";
+  if (k.includes("bop") || k.includes("y tuong") || k.includes("pop") || k.includes("bubble")) return "pop_bubble";
+  if (k.includes("nhip tim") || k.includes("tim dap") || k.includes("heartbeat") || k.includes("thump")) return "heartbeat";
+  if (k.includes("sam") || k.includes("thunder")) return "distant_thunder";
+  if (k.includes("gio") || k.includes("wind")) return "howling_wind";
+  if (k.includes("phep thuat") || k.includes("lap lanh") || k.includes("magic") || k.includes("sparkle")) return "magic_sparkle";
+  if (k.includes("giot nuoc") || k.includes("vang nuoc") || k.includes("water drop") || k.includes("splash")) return "water_drop";
   return null;
 }
 
