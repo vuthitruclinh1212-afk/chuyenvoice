@@ -94,6 +94,20 @@ export interface SynthesizedChunk {
   cues: SubtitleCue[];
 }
 
+export interface HistoryStudioSettings {
+  voiceMode: VoiceSynthesisMode;
+  maleVoice: VoiceId;
+  femaleVoice: VoiceId;
+  singleVoice: VoiceId;
+  selectedEmotionIdx: number;
+  detectTitle: boolean;
+  titleGender: "male" | "female";
+  titlePauseSec: number;
+  defaultNarratorGender: "male" | "female";
+  characterVoiceMap: Record<string, VoiceId>;
+  characterGenderMap: Record<string, "male" | "female">;
+}
+
 export interface HistoryRecordMeta {
   id: string;
   fileName: string;
@@ -107,6 +121,8 @@ export interface HistoryRecordMeta {
   pauseBetweenMs: number;
   acousticPreset: AcousticPresetId;
   scriptPreview: string;
+  scriptText?: string;
+  studioSettings?: HistoryStudioSettings;
   charactersSummary: string[];
   waveformPeaks: number[];
   byteSize: number;

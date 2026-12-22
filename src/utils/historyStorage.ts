@@ -42,6 +42,8 @@ function stripAudioPayload(record: HistoryAudioRecord): HistoryRecordMeta {
     pauseBetweenMs: record.pauseBetweenMs ?? 0,
     acousticPreset: record.acousticPreset || "clean_studio",
     scriptPreview: record.scriptPreview || "",
+    scriptText: record.scriptText,
+    studioSettings: record.studioSettings,
     charactersSummary: record.charactersSummary || [],
     waveformPeaks: record.waveformPeaks || [],
     byteSize,
@@ -161,6 +163,37 @@ export async function renameHistoryRecord(id: string, newFileName: string): Prom
     });
   } catch (err) {
     console.warn("IndexedDB rename error:", err);
+  }
+}
+
+export async function updateHistoryScriptRecord(
+  id: string,
+  newScriptText: string
+): Promise<{ scriptText: string; scriptPreview: string } | null> {
+  const cleanPreview = newScriptText.replace(/\s+/g, " ").trim().slice(0, 140);
+  try {
+    const db = await openHistoryDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const getReq = store.get(id);
+      let updated = false;
+      getReq.onsuccess = () => {
+        const existing = getReq.result as HistoryAudioRecord | undefined;
+        if (existing) {
+          existing.scriptText = newScriptText;
+          existing.scriptPreview = cleanPreview;
+          store.put(existing);
+          updated = true;
+        }
+      };
+      tx.oncomplete = () =>
+        resolve(updated ? { scriptText: newScriptText, scriptPreview: cleanPreview } : null);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn("IndexedDB update script error:", err);
+    return null;
   }
 }
 

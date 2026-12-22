@@ -11,6 +11,9 @@ import {
   History,
   Subtitles,
   Loader2,
+  FileEdit,
+  ArrowUpRight,
+  Save,
 } from "lucide-react";
 import {
   ACOUSTIC_PRESETS,
@@ -29,15 +32,48 @@ import { loadHistoryAudioBlob } from "../utils/historyStorage";
 import { generateSrtContent } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
 
+const MAX_EDITABLE_RECENT_SCRIPTS = 10;
+
+export function getEditableScriptFromHistory(record: HistoryRecordMeta): string {
+  if (typeof record.scriptText === "string" && record.scriptText.trim().length > 0) {
+    return record.scriptText;
+  }
+  if (record.cues && record.cues.length > 0) {
+    const lines: string[] = [];
+    for (const cue of record.cues) {
+      const clean = cue.text.replace(/^\[Luyện nói\]\s*/i, "").trim();
+      if (!clean) continue;
+      if (cue.isTitle) {
+        lines.push(`[Tựa đề] ${clean}`);
+      } else if (cue.characterKey === "narrator") {
+        lines.push(clean);
+      } else {
+        lines.push(`${cue.speakerName}: ${clean}`);
+      }
+      if (cue.postSilenceSec && cue.postSilenceSec > 0) {
+        lines.push(`[Nghỉ ${cue.postSilenceSec}s]`);
+      }
+    }
+    if (lines.length > 0) {
+      return lines.join("\n");
+    }
+  }
+  return record.scriptPreview || "";
+}
+
 interface ConversionHistoryPanelProps {
   records: HistoryRecordMeta[];
   onRename: (id: string, newName: string) => void;
+  onUpdateScript: (id: string, newScriptText: string) => Promise<void> | void;
+  onLoadScriptToEditor: (record: HistoryRecordMeta, scriptOverride?: string) => void;
   onDelete: (id: string) => void;
 }
 
 export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   records,
   onRename,
+  onUpdateScript,
+  onLoadScriptToEditor,
   onDelete,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
@@ -47,6 +83,9 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
+  const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
+  const [draftScript, setDraftScript] = useState("");
+  const [savingScriptId, setSavingScriptId] = useState<string | null>(null);
   const [rowQualityMap, setRowQualityMap] = useState<Record<string, ExportQualityKey>>({});
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
@@ -70,6 +109,13 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     return () => revokeActiveAudio();
   }, []);
 
+  const recentEditableIds = useMemo(() => {
+    const sortedRecent = [...records]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, MAX_EDITABLE_RECENT_SCRIPTS);
+    return new Set(sortedRecent.map((r) => r.id));
+  }, [records]);
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return records.filter((rec) => {
@@ -78,6 +124,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       return (
         rec.fileName.toLowerCase().includes(q) ||
         rec.scriptPreview.toLowerCase().includes(q) ||
+        (rec.scriptText && rec.scriptText.toLowerCase().includes(q)) ||
         rec.charactersSummary.some((c) => c.toLowerCase().includes(q))
       );
     });
@@ -171,6 +218,37 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     setEditingId(null);
   };
 
+  const toggleScriptEditor = (record: HistoryRecordMeta) => {
+    if (editingScriptId === record.id) {
+      setEditingScriptId(null);
+      return;
+    }
+    setEditingScriptId(record.id);
+    setDraftScript(getEditableScriptFromHistory(record));
+  };
+
+  const commitScriptEdit = async (id: string) => {
+    const cleaned = draftScript.trim();
+    if (!cleaned) return;
+    setSavingScriptId(id);
+    try {
+      await onUpdateScript(id, draftScript);
+      setEditingScriptId(null);
+    } finally {
+      setSavingScriptId(null);
+    }
+  };
+
+  const handleOpenInMainEditor = async (record: HistoryRecordMeta) => {
+    const finalScript =
+      editingScriptId === record.id ? draftScript : getEditableScriptFromHistory(record);
+    if (editingScriptId === record.id && draftScript.trim()) {
+      await onUpdateScript(record.id, draftScript);
+    }
+    setEditingScriptId(null);
+    onLoadScriptToEditor(record, finalScript);
+  };
+
   const formatDate = (iso: string) => {
     try {
       return new Intl.DateTimeFormat("vi-VN", {
@@ -196,7 +274,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             Thư Viện Lịch Sử Chuyển Đổi ({records.length})
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Lưu trữ nhị phân tối ưu dung lượng ngay trên trình duyệt — nghe lại, đổi tên và tải MP3 320kbps / WAV / SRT bất cứ lúc nào (0 Token).
+            Lưu trữ nhị phân tối ưu dung lượng ngay trên trình duyệt — nghe lại, đổi tên, chỉnh sửa kịch bản của {MAX_EDITABLE_RECENT_SCRIPTS} lần gần nhất và tải MP3 / WAV / SRT bất cứ lúc nào (0 Token).
           </p>
         </div>
 
@@ -257,6 +335,8 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             const isLoadingPlay = loadingPlayId === record.id;
             const isExporting = exportingId === record.id;
             const quality = rowQualityMap[record.id] || "mp3_320";
+            const canEditScript = recentEditableIds.has(record.id);
+            const isEditingScript = editingScriptId === record.id;
             const acousticLabel =
               ACOUSTIC_PRESETS.find((a) => a.id === record.acousticPreset)?.name || "Phòng thu chuẩn";
 
@@ -403,12 +483,31 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                       </button>
                     )}
 
+                    {canEditScript && (
+                      <button
+                        type="button"
+                        onClick={() => toggleScriptEditor(record)}
+                        title="Chỉnh sửa hoặc mở lại kịch bản này"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          isEditingScript
+                            ? "bg-cyan-500/25 border-cyan-300/60 text-cyan-100"
+                            : "bg-[#091D2C] hover:bg-[#102C42] border-cyan-400/35 text-cyan-200"
+                        }`}
+                      >
+                        <FileEdit className="w-3.5 h-3.5" />
+                        Sửa kịch bản
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
                         if (playingId === record.id) {
                           revokeActiveAudio();
                           setPlayingId(null);
+                        }
+                        if (editingScriptId === record.id) {
+                          setEditingScriptId(null);
                         }
                         onDelete(record.id);
                       }}
@@ -419,6 +518,60 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {canEditScript && isEditingScript && (
+                  <div className="mt-4 pt-3.5 border-t border-cyan-500/20 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-cyan-200">
+                        Chỉnh sửa kịch bản đã lưu
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {draftScript.length.toLocaleString()} ký tự · Lưu trực tiếp hoặc mở vào trình soạn để tạo lại giọng nói
+                      </span>
+                    </div>
+
+                    <textarea
+                      value={draftScript}
+                      onChange={(e) => setDraftScript(e.target.value)}
+                      rows={6}
+                      spellCheck={false}
+                      placeholder="Nhập nội dung kịch bản..."
+                      className="w-full rounded-xl bg-[#040D15] border border-cyan-500/35 focus:border-emerald-400 p-3 text-xs sm:text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none resize-y font-sans"
+                    />
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingScriptId(null)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer"
+                      >
+                        Đóng
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!draftScript.trim() || savingScriptId === record.id}
+                        onClick={() => commitScriptEdit(record.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-50"
+                      >
+                        {savingScriptId === record.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        Lưu kịch bản
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!draftScript.trim()}
+                        onClick={() => handleOpenInMainEditor(record)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-xs font-semibold text-emerald-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Mở vào Kịch Bản để tạo lại
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -26,6 +26,7 @@ import {
   loadHistoryMetadataList,
   renameHistoryRecord,
   saveHistoryRecord,
+  updateHistoryScriptRecord,
 } from "./utils/historyStorage";
 import { SirenCrestLogo } from "./components/SirenChrome";
 import { CastSidebar } from "./components/CastSidebar";
@@ -521,6 +522,20 @@ export default function App() {
         pauseBetweenMs,
         acousticPreset,
         scriptPreview: scriptText.replace(/\s+/g, " ").trim().slice(0, 140),
+        scriptText,
+        studioSettings: {
+          voiceMode,
+          maleVoice,
+          femaleVoice,
+          singleVoice,
+          selectedEmotionIdx,
+          detectTitle,
+          titleGender,
+          titlePauseSec,
+          defaultNarratorGender,
+          characterVoiceMap,
+          characterGenderMap,
+        },
         charactersSummary: parsedScript.characters.map((c) => `${c.name} (${c.voiceName})`),
         waveformPeaks: dspOut.waveformPeaks,
         byteSize: mastered.wavBlob.size,
@@ -561,6 +576,20 @@ export default function App() {
       pauseBetweenMs,
       acousticPreset,
       scriptPreview: scriptText.replace(/\s+/g, " ").trim().slice(0, 140),
+      scriptText,
+      studioSettings: {
+        voiceMode,
+        maleVoice,
+        femaleVoice,
+        singleVoice,
+        selectedEmotionIdx,
+        detectTitle,
+        titleGender,
+        titlePauseSec,
+        defaultNarratorGender,
+        characterVoiceMap,
+        characterGenderMap,
+      },
       charactersSummary: parsedScript.characters.map((c) => `${c.name} (${c.voiceName})`),
       waveformPeaks,
       byteSize: masterWavBlob.size,
@@ -628,6 +657,56 @@ export default function App() {
     setHistoryRecords((prev) =>
       prev.map((r) => (r.id === id ? { ...r, fileName: newName } : r))
     );
+  };
+
+  const handleUpdateHistoryScript = async (id: string, newScriptText: string) => {
+    const updated = await updateHistoryScriptRecord(id, newScriptText);
+    if (updated) {
+      setHistoryRecords((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? { ...r, scriptText: updated.scriptText, scriptPreview: updated.scriptPreview }
+            : r
+        )
+      );
+    }
+  };
+
+  const handleLoadHistoryScriptToEditor = (
+    record: HistoryRecordMeta,
+    scriptOverride?: string
+  ) => {
+    const textToLoad =
+      typeof scriptOverride === "string" && scriptOverride.trim().length > 0
+        ? scriptOverride
+        : record.scriptText || record.scriptPreview || "";
+    setScriptText(textToLoad);
+    setFileName(record.fileName);
+
+    if (record.studioSettings) {
+      const s = record.studioSettings;
+      setVoiceMode(s.voiceMode);
+      setMaleVoice(s.maleVoice);
+      setFemaleVoice(s.femaleVoice);
+      setSingleVoice(s.singleVoice);
+      setSelectedEmotionIdx(s.selectedEmotionIdx);
+      setDetectTitle(s.detectTitle);
+      setTitleGender(s.titleGender);
+      setTitlePauseSec(s.titlePauseSec);
+      setDefaultNarratorGender(s.defaultNarratorGender);
+      setCharacterVoiceMap(s.characterVoiceMap || {});
+      setCharacterGenderMap(s.characterGenderMap || {});
+    } else {
+      setCharacterVoiceMap({});
+      setCharacterGenderMap({});
+    }
+
+    setErrorMessage(null);
+    setStatusBanner(`Đã nạp kịch bản "${record.fileName}" từ Lịch Sử vào trình soạn thảo.`);
+    setActiveTab("script");
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
   };
 
   const handleDeleteHistory = async (id: string) => {
@@ -818,6 +897,8 @@ export default function App() {
           <ConversionHistoryPanel
             records={historyRecords}
             onRename={handleRenameHistory}
+            onUpdateScript={handleUpdateHistoryScript}
+            onLoadScriptToEditor={handleLoadHistoryScriptToEditor}
             onDelete={handleDeleteHistory}
           />
         )}
