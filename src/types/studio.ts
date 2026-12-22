@@ -78,6 +78,7 @@ export interface SubtitleCue {
   endSec: number;   // Base timing at 1.0x speed
   isTitle?: boolean;
   muted?: boolean;
+  postSilenceSec?: number;
 }
 
 export interface SynthesizedChunk {

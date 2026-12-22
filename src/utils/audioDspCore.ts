@@ -83,29 +83,22 @@ interface SilenceValley {
   minRms: number;
 }
 
+export interface SegmentedChunkPiece {
+  kind: "speech" | "silence";
+  samples: Int16Array;
+}
+
 /**
- * Applies 100% client-side, ZERO-TOKEN shadowing mute to an already-synthesized speech chunk.
- * Uses monotonic silence-valley alignment (DP) to snap proportional speaker boundaries onto the
- * real pauses between turns in the audio waveform, with 18ms raised-cosine fades to avoid clicks.
+ * Finds the optimal monotonic turn boundaries in a speech PCM buffer using
+ * short-time RMS silence-valley detection + dynamic programming alignment.
  */
-export function applyShadowingMuteToPcm(
+export function snapCueBoundariesToPcm(
   samples: Int16Array,
   sampleRate: number,
-  cues: SubtitleCue[] | undefined,
-  muteMode: ShadowingMuteMode
-): Int16Array {
-  if (muteMode === "off" || samples.length === 0 || !cues || cues.length === 0) {
-    return samples;
-  }
-
-  const mutedFlags = cues.map((c) => isCueMutedForMode(c, muteMode));
-  const anyMuted = mutedFlags.some(Boolean);
-  if (!anyMuted) return samples;
-
-  const allMuted = mutedFlags.every(Boolean);
-  if (allMuted) {
-    return new Int16Array(samples.length);
-  }
+  cues: SubtitleCue[]
+): number[] {
+  const boundaryCount = Math.max(0, cues.length - 1);
+  if (boundaryCount === 0 || samples.length === 0) return [];
 
   const totalSec = samples.length / sampleRate;
   const firstCueStart = cues[0].startSec;
@@ -118,7 +111,6 @@ export function applyShadowingMuteToPcm(
     trailingPadGap > 0.03 && trailingPadGap <= 0.45 ? cueSpan : totalSec;
   const timeScale = effectiveSpeechSpanSec / cueSpan;
 
-  const boundaryCount = cues.length - 1;
   const estSamples: number[] = [];
   for (let b = 0; b < boundaryCount; b++) {
     const relSec = Math.max(0, cues[b + 1].startSec - firstCueStart) * timeScale;
@@ -147,13 +139,13 @@ export function applyShadowingMuteToPcm(
   const p20 = sortedRms[Math.floor(sortedRms.length * 0.2)] || 0;
   const p50 = sortedRms[Math.floor(sortedRms.length * 0.5)] || 0.02;
   const quietThreshold = Math.min(
-    Math.max(0.012, p50 * 0.34),
-    Math.max(0.009, p20 * 2.8)
+    Math.max(0.014, p50 * 0.36),
+    Math.max(0.01, p20 * 3.0)
   );
 
-  // Step 2: Extract real pause valleys (>= 50ms quiet runs)
+  // Step 2: Extract real pause valleys (>= 40ms quiet runs)
   const valleys: SilenceValley[] = [];
-  const minRunFrames = 5; // 50ms
+  const minRunFrames = 4; // 40ms
   let runStart = -1;
   let runMinRms = Infinity;
 
@@ -168,7 +160,6 @@ export function applyShadowingMuteToPcm(
       }
     } else if (runStart !== -1) {
       const runLen = f - runStart;
-      // Ignore very start/end silence margins
       if (runStart > 4 && f < frameCount - 4 && runLen >= minRunFrames) {
         const startSample = runStart * hop;
         const endSample = Math.min(samples.length, f * hop + win);
@@ -187,10 +178,13 @@ export function applyShadowingMuteToPcm(
 
   // Step 3: Monotonic DP alignment from proportional cue boundaries to actual silence valleys
   const snappedBoundaries = new Array<number>(boundaryCount);
-  const maxTurnDriftSec = Math.max(1.2, Math.min(3.5, effectiveSpeechSpanSec / Math.max(2, cues.length) * 0.9));
+  const maxTurnDriftSec = Math.max(
+    1.2,
+    Math.min(4.0, (effectiveSpeechSpanSec / Math.max(2, cues.length)) * 1.1)
+  );
 
   const findLocalQuietDip = (est: number, minBound: number, maxBound: number): number => {
-    const radius = Math.floor(sampleRate * 0.55);
+    const radius = Math.floor(sampleRate * 0.75);
     const searchStart = Math.max(minBound, est - radius);
     const searchEnd = Math.min(maxBound, est + radius);
     const fStart = Math.max(0, Math.floor(searchStart / hop));
@@ -200,8 +194,7 @@ export function applyShadowingMuteToPcm(
 
     for (let f = fStart; f <= fEnd; f++) {
       const distSec = Math.abs(f * hop - est) / sampleRate;
-      // Balance quietness and proximity to proportional boundary
-      const cost = rmsArr[f] * 3.0 + distSec * 0.08;
+      const cost = rmsArr[f] * 3.2 + distSec * 0.07;
       if (cost < bestCost) {
         bestCost = cost;
         bestFrame = f;
@@ -210,7 +203,7 @@ export function applyShadowingMuteToPcm(
     return Math.max(minBound, Math.min(maxBound, bestFrame * hop + Math.floor(win / 2)));
   };
 
-  if (valleys.length >= boundaryCount && boundaryCount > 0) {
+  if (valleys.length >= boundaryCount) {
     const V = valleys.length;
     const B = boundaryCount;
     const INF = 1e12;
@@ -222,10 +215,8 @@ export function applyShadowingMuteToPcm(
       const val = valleys[v];
       const distSec = Math.abs(val.centerSample - est) / sampleRate;
       if (distSec > maxTurnDriftSec) {
-        // Soft penalty rather than hard infinity so DP always finds a valid path
         return distSec * distSec * 4.5 + 12.0;
       }
-      // Longer, deeper valleys receive a strong turn-boundary bonus
       const pauseBonus = Math.min(0.45, val.durationSec) * 2.2;
       const depthPenalty = val.minRms * 12.0;
       return distSec * distSec * 1.15 + depthPenalty - pauseBonus;
@@ -242,7 +233,6 @@ export function applyShadowingMuteToPcm(
         let bestScore = INF;
         for (let pv = b - 1; pv < v; pv++) {
           if (dp[b - 1][pv] >= INF * 0.5) continue;
-          // Ensure minimum physical spacing between turns
           if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.25) continue;
           const candidate = dp[b - 1][pv] + unary;
           if (candidate < bestScore) {
@@ -257,7 +247,6 @@ export function applyShadowingMuteToPcm(
       }
     }
 
-    // Backtrack best valley sequence
     let bestEndV = -1;
     let bestEndScore = INF;
     for (let v = B - 1; v < V; v++) {
@@ -273,40 +262,164 @@ export function applyShadowingMuteToPcm(
         snappedBoundaries[b] = valleys[curV].centerSample;
         curV = prevIdx[b][curV];
       }
-    } else {
-      // Fallback to sequential local quiet dips
-      let prevPos = 0;
-      for (let b = 0; b < B; b++) {
-        const maxPos = samples.length - (B - b) * Math.floor(sampleRate * 0.15);
-        const pos = findLocalQuietDip(estSamples[b], prevPos + Math.floor(sampleRate * 0.12), Math.max(prevPos + Math.floor(sampleRate * 0.12), maxPos));
-        snappedBoundaries[b] = pos;
-        prevPos = pos;
-      }
-    }
-  } else {
-    let prevPos = 0;
-    for (let b = 0; b < boundaryCount; b++) {
-      const minPos = prevPos + Math.floor(sampleRate * 0.12);
-      const maxPos = Math.max(minPos, samples.length - (boundaryCount - b) * Math.floor(sampleRate * 0.15));
-      const est = Math.max(minPos, Math.min(maxPos, estSamples[b]));
-      // Try matching nearest real valley first if one sits closely around estimate
-      let matched = -1;
-      let bestDist = Math.floor(sampleRate * 0.75);
-      for (const val of valleys) {
-        if (val.centerSample < minPos || val.centerSample > maxPos) continue;
-        const d = Math.abs(val.centerSample - est);
-        if (d < bestDist) {
-          bestDist = d;
-          matched = val.centerSample;
-        }
-      }
-      const chosen = matched !== -1 ? matched : findLocalQuietDip(est, minPos, maxPos);
-      snappedBoundaries[b] = chosen;
-      prevPos = chosen;
+      return snappedBoundaries;
     }
   }
 
-  // Step 4: Copy PCM and mute each target span with smooth 18ms raised-cosine fade-out / fade-in
+  let prevPos = 0;
+  for (let b = 0; b < boundaryCount; b++) {
+    const minPos = prevPos + Math.floor(sampleRate * 0.12);
+    const maxPos = Math.max(
+      minPos,
+      samples.length - (boundaryCount - b) * Math.floor(sampleRate * 0.15)
+    );
+    const est = Math.max(minPos, Math.min(maxPos, estSamples[b]));
+    let matched = -1;
+    let bestDist = Math.floor(sampleRate * 0.85);
+    for (const val of valleys) {
+      if (val.centerSample < minPos || val.centerSample > maxPos) continue;
+      const d = Math.abs(val.centerSample - est);
+      if (d < bestDist) {
+        bestDist = d;
+        matched = val.centerSample;
+      }
+    }
+    const chosen = matched !== -1 ? matched : findLocalQuietDip(est, minPos, maxPos);
+    snappedBoundaries[b] = chosen;
+    prevPos = chosen;
+  }
+
+  return snappedBoundaries;
+}
+
+/**
+ * Splits a single-API-call speech chunk at `[Nghỉ Xs]` turn boundaries AND applies zero-token
+ * shadowing muting cleanly with raised-cosine fades, keeping explicit `[Nghỉ Xs]` gaps at
+ * exact user-requested seconds while leaving unpaused speech turns completely seamless.
+ */
+export function segmentChunkWithSilenceAndMute(
+  samples: Int16Array,
+  sampleRate: number,
+  cues: SubtitleCue[] | undefined,
+  muteMode: ShadowingMuteMode
+): SegmentedChunkPiece[] {
+  if (samples.length === 0 || !cues || cues.length === 0) {
+    return [{ kind: "speech", samples }];
+  }
+
+  const mutedFlags = cues.map((c) => isCueMutedForMode(c, muteMode));
+  const anyMuted = mutedFlags.some(Boolean);
+  const anyPostSilence = cues.some((c) => (c.postSilenceSec || 0) > 0);
+
+  if (!anyMuted && !anyPostSilence) {
+    return [{ kind: "speech", samples }];
+  }
+
+  const snappedBoundaries = snapCueBoundariesToPcm(samples, sampleRate, cues);
+  const fadeSamples = Math.max(32, Math.floor(sampleRate * 0.016));
+  const result: SegmentedChunkPiece[] = [];
+
+  let sliceStartSample = 0;
+  let mutedSpansInSlice: { start: number; end: number }[] = [];
+
+  const emitSpeechSlice = (
+    sliceEndSample: number,
+    fadeLeftEdge: boolean,
+    fadeRightEdge: boolean
+  ) => {
+    const len = sliceEndSample - sliceStartSample;
+    if (len <= 0) return;
+    const out = new Int16Array(samples.subarray(sliceStartSample, sliceEndSample));
+
+    if (fadeLeftEdge) {
+      const fIn = Math.min(fadeSamples, out.length);
+      for (let k = 0; k < fIn; k++) {
+        const gain = 0.5 * (1 - Math.cos((Math.PI * k) / fIn));
+        out[k] = Math.round(out[k] * gain);
+      }
+    }
+    if (fadeRightEdge) {
+      const fOut = Math.min(fadeSamples, out.length);
+      for (let k = 0; k < fOut; k++) {
+        const idx = out.length - fOut + k;
+        const gain = 0.5 * (1 + Math.cos((Math.PI * (k + 1)) / fOut));
+        out[idx] = Math.round(out[idx] * gain);
+      }
+    }
+
+    for (const m of mutedSpansInSlice) {
+      const localStart = Math.max(0, m.start - sliceStartSample);
+      const localEnd = Math.min(out.length, m.end - sliceStartSample);
+      if (localEnd <= localStart) continue;
+
+      if (localStart > 0) {
+        const fOut = Math.min(fadeSamples, localStart);
+        for (let k = 0; k < fOut; k++) {
+          const idx = localStart - fOut + k;
+          const gain = 0.5 * (1 + Math.cos((Math.PI * (k + 1)) / fOut));
+          out[idx] = Math.round(out[idx] * gain);
+        }
+      }
+      out.fill(0, localStart, localEnd);
+      if (localEnd < out.length) {
+        const fIn = Math.min(fadeSamples, out.length - localEnd);
+        for (let k = 0; k < fIn; k++) {
+          const idx = localEnd + k;
+          const gain = 0.5 * (1 - Math.cos((Math.PI * k) / fIn));
+          out[idx] = Math.round(out[idx] * gain);
+        }
+      }
+    }
+
+    result.push({ kind: "speech", samples: out });
+  };
+
+  let prevWasSilence = false;
+  for (let i = 0; i < cues.length; i++) {
+    const spanStart = i === 0 ? 0 : snappedBoundaries[i - 1];
+    const spanEnd = i === cues.length - 1 ? samples.length : snappedBoundaries[i];
+
+    if (mutedFlags[i] && spanEnd > spanStart) {
+      mutedSpansInSlice.push({ start: spanStart, end: spanEnd });
+    }
+
+    const postSec = cues[i].postSilenceSec || 0;
+    if (postSec > 0) {
+      emitSpeechSlice(spanEnd, prevWasSilence, true);
+      result.push({
+        kind: "silence",
+        samples: new Int16Array(Math.max(0, Math.round(postSec * sampleRate))),
+      });
+      sliceStartSample = spanEnd;
+      mutedSpansInSlice = [];
+      prevWasSilence = true;
+    }
+  }
+
+  if (sliceStartSample < samples.length) {
+    emitSpeechSlice(samples.length, prevWasSilence, false);
+  }
+
+  return result;
+}
+
+/**
+ * Applies 100% client-side, ZERO-TOKEN shadowing mute to an already-synthesized speech chunk.
+ */
+export function applyShadowingMuteToPcm(
+  samples: Int16Array,
+  sampleRate: number,
+  cues: SubtitleCue[] | undefined,
+  muteMode: ShadowingMuteMode
+): Int16Array {
+  if (muteMode === "off" || samples.length === 0 || !cues || cues.length === 0) {
+    return samples;
+  }
+  const mutedFlags = cues.map((c) => isCueMutedForMode(c, muteMode));
+  if (!mutedFlags.some(Boolean)) return samples;
+  if (mutedFlags.every(Boolean)) return new Int16Array(samples.length);
+
+  const snappedBoundaries = snapCueBoundariesToPcm(samples, sampleRate, cues);
   const output = new Int16Array(samples);
   const fadeSamples = Math.max(32, Math.floor(sampleRate * 0.018));
 
@@ -316,7 +429,6 @@ export function applyShadowingMuteToPcm(
     const spanEnd = i === cues.length - 1 ? output.length : snappedBoundaries[i];
     if (spanEnd <= spanStart) continue;
 
-    // Fade-out just before the muted region starts (prevents click on preceding speaker tail)
     if (spanStart > 0) {
       const fOutLen = Math.min(fadeSamples, spanStart);
       for (let k = 0; k < fOutLen; k++) {
@@ -325,11 +437,7 @@ export function applyShadowingMuteToPcm(
         output[idx] = Math.round(output[idx] * gain);
       }
     }
-
-    // Zero out the entire muted turn cleanly (keeps exact timing for shadowing practice!)
     output.fill(0, spanStart, spanEnd);
-
-    // Fade-in right after the muted region ends (prevents click on following speaker attack)
     if (spanEnd < output.length) {
       const fInLen = Math.min(fadeSamples, output.length - spanEnd);
       for (let k = 0; k < fInLen; k++) {

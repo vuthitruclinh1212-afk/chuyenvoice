@@ -1,11 +1,11 @@
 import {
   adjustNaturalSentencePauses,
-  applyShadowingMuteToPcm,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
   encodePcmToWavBuffer,
   processPcmSpeedAndPitch,
+  segmentChunkWithSilenceAndMute,
 } from "../utils/audioDspCore";
 import type { ShadowingMuteMode, SubtitleCue } from "../types/studio";
 
@@ -101,25 +101,30 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
           // Keep explicit [Nghỉ Xs] pauses at exact user duration (not sped up awkwardly)
           processedParts.push(chunk.samples);
         } else {
-          // Step 1: Zero-token shadowing mute BEFORE pause/WSOLA so cues match exact 1.0x chunk PCM
-          const roleMuted = applyShadowingMuteToPcm(
+          // Step 1: Zero-API-call [Nghỉ Xs] silence splicing + zero-token shadowing mute BEFORE WSOLA
+          const subPieces = segmentChunkWithSilenceAndMute(
             chunk.samples,
             chunk.sampleRate,
             chunk.cues,
             muteMode
           );
-          // Step 2: Apply inter-sentence pause adjustment inside single-call speech chunks if pauseBetweenMs > 0
-          const pauseAdjusted =
-            extraPauseMs > 30
-              ? adjustNaturalSentencePauses(roleMuted, chunk.sampleRate, extraPauseMs * 0.55)
-              : roleMuted;
-          const dspSamples = processPcmSpeedAndPitch(
-            pauseAdjusted,
-            chunk.sampleRate,
-            msg.globalSpeed,
-            msg.globalPitch
-          );
-          processedParts.push(dspSamples);
+          for (const sub of subPieces) {
+            if (sub.kind === "silence") {
+              processedParts.push(sub.samples);
+            } else {
+              const pauseAdjusted =
+                extraPauseMs > 30
+                  ? adjustNaturalSentencePauses(sub.samples, chunk.sampleRate, extraPauseMs * 0.55)
+                  : sub.samples;
+              const dspSamples = processPcmSpeedAndPitch(
+                pauseAdjusted,
+                chunk.sampleRate,
+                msg.globalSpeed,
+                msg.globalPitch
+              );
+              processedParts.push(dspSamples);
+            }
+          }
 
           // Also splice explicit gap between consecutive speech chunks if next chunk is speech
           const next = decodedChunks[index + 1];

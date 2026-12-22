@@ -222,6 +222,7 @@ export interface ParsedTurn {
   isTitle: boolean;
   isNarrator: boolean;
   muted?: boolean;
+  postSilenceSec?: number;
 }
 
 export type TimelineTrackItem =
@@ -361,54 +362,10 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     nonEmptyIdx++;
   }
 
-  // Pass 1: Build structured tracks and assign character identities + distinct voices
+  // Pass 1: Build structured tracks and collect characters first (before finalizing voice assignment)
   const tracks: TimelineTrackItem[] = [];
   const characterMap = new Map<string, DetectedCharacter>();
   const inferredGenderCache = new Map<string, "male" | "female">();
-
-  let maleCharacterOrder = 0;
-  let femaleCharacterOrder = 0;
-
-  const resolveVoiceForCharacter = (
-    charKey: string,
-    gender: "male" | "female",
-    isNarrator: boolean,
-    isTitle: boolean
-  ): VoiceId => {
-    if (voiceMode === "single") {
-      return VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
-    }
-    const explicit = characterVoiceMap[charKey];
-    if (explicit && VALID_VOICES.includes(explicit)) {
-      return explicit;
-    }
-    if (isTitle) {
-      return gender === "female" ? femaleVoice : maleVoice;
-    }
-    if (isNarrator) {
-      return gender === "female" ? femaleVoice : maleVoice;
-    }
-    if (gender === "male") {
-      const idx = maleCharacterOrder++;
-      // First male role uses user's chosen maleVoice (or Puck if narrator already took Charon and user didn't override)
-      if (idx === 0) {
-        const narratorExists = characterMap.has("narrator") && characterMap.get("narrator")?.gender === "male";
-        if (narratorExists && maleVoice === "Charon") {
-          return "Puck";
-        }
-        return maleVoice;
-      }
-      const alternates = MALE_VOICE_POOL.filter((v) => v !== maleVoice);
-      return alternates[(idx - 1) % alternates.length] || "Puck";
-    } else {
-      const idx = femaleCharacterOrder++;
-      if (idx === 0) {
-        return femaleVoice;
-      }
-      const alternates = FEMALE_VOICE_POOL.filter((v) => v !== femaleVoice);
-      return alternates[(idx - 1) % alternates.length] || "Zephyr";
-    }
-  };
 
   let turnCounter = 0;
   let silenceCounter = 0;
@@ -426,6 +383,14 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     const silenceRegex = new RegExp(SILENCE_TAG_REGEX.source, "gi");
     let lastIndex = 0;
     let match: RegExpExecArray | null;
+
+    let lineSpeakerContext: {
+      speakerName: string;
+      characterKey: string;
+      gender: "male" | "female";
+      isNarrator: boolean;
+      emotionHint: string;
+    } | null = null;
 
     const processSpokenFragment = (fragment: string) => {
       const trimmed = fragment.trim();
@@ -467,6 +432,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
             characterKey = "narrator";
             gender = defaultNarratorGender;
           }
+          lineSpeakerContext = { speakerName, characterKey, gender, isNarrator, emotionHint };
         } else {
           const spMatch = trimmed.match(SPEAKER_LINE_REGEX);
           if (spMatch && isSpeakerPrefixValid(spMatch[1])) {
@@ -495,6 +461,13 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
                 gender = inferredGenderCache.get(characterKey)!;
               }
             }
+            lineSpeakerContext = { speakerName, characterKey, gender, isNarrator, emotionHint };
+          } else if (lineSpeakerContext) {
+            speakerName = lineSpeakerContext.speakerName;
+            characterKey = lineSpeakerContext.characterKey;
+            gender = lineSpeakerContext.gender;
+            isNarrator = lineSpeakerContext.isNarrator;
+            emotionHint = lineSpeakerContext.emotionHint;
           } else {
             isNarrator = true;
             speakerName = "Người dẫn chuyện";
@@ -510,8 +483,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
         emotionHint = extractedEmotion;
       }
 
-      // Register or update character metadata (skip adding separate card for title; narrator/characters appear in cast)
-      let assignedVoice: VoiceId;
+      // Register or update character metadata (skip adding separate card for title)
       if (!isTitle) {
         const existingChar = characterMap.get(characterKey);
         if (existingChar) {
@@ -519,22 +491,18 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
           if (!existingChar.emotionHint && emotionHint) {
             existingChar.emotionHint = emotionHint;
           }
-          assignedVoice = existingChar.voiceName;
         } else {
-          assignedVoice = resolveVoiceForCharacter(characterKey, gender, isNarrator, false);
           characterMap.set(characterKey, {
             key: characterKey,
             name: speakerName,
             gender,
             roleType: isNarrator ? "narrator" : "character",
-            voiceName: assignedVoice,
+            voiceName: gender === "female" ? femaleVoice : maleVoice,
             lineCount: 1,
             emotionHint: emotionHint || (isNarrator ? "Trầm lắng" : "Tự nhiên"),
             sampleText: cleanText.slice(0, 90),
           });
         }
-      } else {
-        assignedVoice = resolveVoiceForCharacter("title", gender, false, true);
       }
 
       const muted =
@@ -549,7 +517,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
         characterKey,
         speakerName,
         gender,
-        voiceName: assignedVoice,
+        voiceName: gender === "female" ? femaleVoice : maleVoice,
         cleanText,
         emotionHint,
         isTitle,
@@ -593,10 +561,61 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     processSpokenFragment(line.slice(lastIndex));
   }
 
+  // Pass 1b: Token-optimal voice assignment!
+  // - If script has BOTH Male and Female speakers, default male roles to `maleVoice` and female roles to `femaleVoice`
+  //   so even 3-role scripts (Title/Narrator + Male + Female) fit inside 2 voices = 1 SINGLE API CALL!
+  // - If script only has 1 gender (e.g. 2 Male speakers or 2 Female speakers), automatically assign 2 distinct voices
+  //   of that gender so dialogues stay distinct while STILL fitting in 1 SINGLE API CALL!
+  // - Any explicit user choice in `characterVoiceMap` is always respected.
+  const allGenders = new Set<("male" | "female")>();
+  for (const item of tracks) {
+    if (item.type === "turn") {
+      allGenders.add(item.turn.gender);
+    }
+  }
+  const hasBothGenders = allGenders.size >= 2;
+  const altMaleVoice = MALE_VOICE_POOL.find((v) => v !== maleVoice) || "Puck";
+  const altFemaleVoice = FEMALE_VOICE_POOL.find((v) => v !== femaleVoice) || "Zephyr";
+
+  let singleGenderOrder = 0;
+  for (const char of characterMap.values()) {
+    if (voiceMode === "single") {
+      char.voiceName = VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
+      continue;
+    }
+    const explicit = characterVoiceMap[char.key];
+    if (explicit && VALID_VOICES.includes(explicit)) {
+      char.voiceName = explicit;
+      continue;
+    }
+    if (hasBothGenders) {
+      char.voiceName = char.gender === "female" ? femaleVoice : maleVoice;
+    } else {
+      const idx = singleGenderOrder++;
+      if (char.gender === "female") {
+        char.voiceName = idx % 2 === 0 ? femaleVoice : altFemaleVoice;
+      } else {
+        char.voiceName = idx % 2 === 0 ? maleVoice : altMaleVoice;
+      }
+    }
+  }
+
+  for (const item of tracks) {
+    if (item.type !== "turn") continue;
+    const t = item.turn;
+    if (voiceMode === "single") {
+      t.voiceName = VALID_VOICES.includes(singleVoice) ? singleVoice : "Kore";
+    } else if (t.isTitle) {
+      t.voiceName = t.gender === "female" ? femaleVoice : maleVoice;
+    } else {
+      t.voiceName = characterMap.get(t.characterKey)?.voiceName || (t.gender === "female" ? femaleVoice : maleVoice);
+    }
+  }
+
   // Pass 2: Build token-optimal SynthesisBatchPiece list
   // - Keeps up to 2 distinct voices in ONE multi-speaker API call (supports Male+Male, Female+Female, Male+Female!)
-  // - When a 3rd distinct voice appears, cleanly starts a new minimal 2-speaker batch
-  // - Never merges turns of DIFFERENT character names together (fixes lost role transitions!)
+  // - Attaches mid-batch [Nghỉ Xs] pauses onto the preceding turn so pauses NEVER force extra API calls!
+  // - Never merges turns of DIFFERENT character names (or separated by a pause) together
   // - Splits batches > 1100 chars so every Vercel response stays safely below the 4.5MB payload ceiling!
   const MAX_CHARS_PER_CALL = 1100;
   const batchPieces: SynthesisBatchPiece[] = [];
@@ -605,8 +624,25 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
   let activeVoices: VoiceId[] = [];
   let activeChars = 0;
 
+  const pushStandaloneSilence = (seconds: number, mutedTurn?: ParsedTurn) => {
+    const prev = batchPieces[batchPieces.length - 1];
+    if (!mutedTurn && prev && prev.type === "silence" && !prev.mutedTurn) {
+      prev.seconds = Math.min(60, Math.round((prev.seconds + seconds) * 10) / 10);
+    } else {
+      batchPieces.push({ type: "silence", seconds, mutedTurn });
+    }
+  };
+
   const flushSpeechBatch = () => {
     if (activeTurns.length === 0) return;
+    // If the batch ends on a turn with postSilenceSec, emit it as a clean standalone silence piece after the batch
+    const lastTurn = activeTurns[activeTurns.length - 1];
+    const trailingSilence =
+      lastTurn.postSilenceSec && lastTurn.postSilenceSec > 0 ? lastTurn.postSilenceSec : 0;
+    if (trailingSilence > 0) {
+      delete lastTurn.postSilenceSec;
+    }
+
     batchPieces.push({
       type: "speech",
       turns: activeTurns,
@@ -614,6 +650,11 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       primaryVoice: activeVoices[0] || maleVoice,
       secondaryVoice: activeVoices[1],
     });
+
+    if (trailingSilence > 0) {
+      pushStandaloneSilence(trailingSilence);
+    }
+
     activeTurns = [];
     activeVoices = [];
     activeChars = 0;
@@ -621,12 +662,14 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
 
   for (const item of tracks) {
     if (item.type === "silence") {
-      flushSpeechBatch();
-      const prev = batchPieces[batchPieces.length - 1];
-      if (prev && prev.type === "silence" && !prev.mutedTurn) {
-        prev.seconds = Math.min(60, Math.round((prev.seconds + item.seconds) * 10) / 10);
+      if (activeTurns.length > 0) {
+        const lastTurn = activeTurns[activeTurns.length - 1];
+        lastTurn.postSilenceSec = Math.min(
+          60,
+          Math.round(((lastTurn.postSilenceSec || 0) + item.seconds) * 10) / 10
+        );
       } else {
-        batchPieces.push({ type: "silence", seconds: item.seconds });
+        pushStandaloneSilence(item.seconds);
       }
       continue;
     }
@@ -635,11 +678,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     // Shadowing mute: skip API synthesis completely (saves tokens!) & splice exact silence!
     if (turn.muted) {
       flushSpeechBatch();
-      batchPieces.push({
-        type: "silence",
-        seconds: item.estimatedDurationSec,
-        mutedTurn: turn,
-      });
+      pushStandaloneSilence(item.estimatedDurationSec, turn);
       continue;
     }
 
@@ -683,10 +722,11 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       continue;
     }
 
-    // Only merge consecutive turns if SAME characterKey AND neither is a title AND same emotion
+    // Only merge consecutive turns if SAME characterKey, NO pause between them, neither is title, and same emotion
     const prevTurn = activeTurns[activeTurns.length - 1];
     if (
       prevTurn &&
+      !prevTurn.postSilenceSec &&
       prevTurn.characterKey === turn.characterKey &&
       !prevTurn.isTitle &&
       !turn.isTitle &&

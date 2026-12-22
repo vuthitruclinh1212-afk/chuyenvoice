@@ -433,12 +433,31 @@ export default function App() {
           if (result.cached) cacheHits++;
         }
 
-        const chunkCues = result.cues.map((c) => ({
-          ...c,
-          index: cueIndex++,
-          startSec: Math.round((cursorSec + c.startSec) * 1000) / 1000,
-          endSec: Math.round((cursorSec + c.endSec) * 1000) / 1000,
-        }));
+        const cuesWithCurrentPauses = result.cues.map((c, idx) => {
+          const turnPause = speechPiece.turns[idx]?.postSilenceSec;
+          const postSilenceSec =
+            typeof turnPause === "number" && turnPause > 0
+              ? turnPause
+              : typeof c.postSilenceSec === "number" && c.postSilenceSec > 0
+              ? c.postSilenceSec
+              : undefined;
+          return postSilenceSec ? { ...c, postSilenceSec } : { ...c, postSilenceSec: undefined };
+        });
+
+        let chunkPauseOffset = 0;
+        const chunkCues = cuesWithCurrentPauses.map((c) => {
+          const start = cursorSec + chunkPauseOffset + c.startSec;
+          const end = cursorSec + chunkPauseOffset + c.endSec;
+          if (c.postSilenceSec && c.postSilenceSec > 0) {
+            chunkPauseOffset += c.postSilenceSec;
+          }
+          return {
+            ...c,
+            index: cueIndex++,
+            startSec: Math.round(start * 1000) / 1000,
+            endSec: Math.round(end * 1000) / 1000,
+          };
+        });
         builtCues.push(...chunkCues);
 
         const genders = new Set(speechPiece.turns.map((t) => t.gender));
@@ -450,11 +469,11 @@ export default function App() {
           wavBuffer: result.wavBuffer,
           speakerGender:
             genders.size > 1 ? "mixed" : genders.has("female") ? "female" : "male",
-          // Store chunk-local cues (0..durationSec) so post-synthesis role muting aligns accurately per chunk!
-          cues: result.cues,
+          // Store chunk-local cues (0..durationSec) so silence splicing & role muting align accurately per chunk!
+          cues: cuesWithCurrentPauses,
         });
 
-        cursorSec += result.durationSec;
+        cursorSec += result.durationSec + chunkPauseOffset;
       }
 
       setRawChunks(builtChunks);

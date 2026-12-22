@@ -32,6 +32,7 @@ interface ParsedTurnPayload {
   emotionHint?: string;
   isTitle?: boolean;
   isNarrator?: boolean;
+  postSilenceSec?: number;
 }
 
 interface SpeechBatchPayload {
@@ -60,6 +61,7 @@ interface SubtitleCuePayload {
   endSec: number;
   isTitle?: boolean;
   muted?: boolean;
+  postSilenceSec?: number;
 }
 
 /**
@@ -583,6 +585,9 @@ function buildCuesForSpeechPiece(
       startSec: Math.round(cursor * 1000) / 1000,
       endSec: Math.round(endSec * 1000) / 1000,
       isTitle: Boolean(turn.isTitle),
+      ...(turn.postSilenceSec && turn.postSilenceSec > 0
+        ? { postSilenceSec: Math.min(60, Math.round(turn.postSilenceSec * 10) / 10) }
+        : {}),
     });
     cursor = endSec;
   });
@@ -685,6 +690,10 @@ export default async function handler(req: any, res: any) {
           emotionHint: typeof t.emotionHint === "string" ? t.emotionHint : "",
           isTitle: Boolean(t.isTitle),
           isNarrator: Boolean(t.isNarrator),
+          postSilenceSec:
+            typeof t.postSilenceSec === "number" && t.postSilenceSec > 0
+              ? Math.min(60, Math.round(t.postSilenceSec * 10) / 10)
+              : undefined,
         }));
 
       if (sanitizedTurns.length === 0) {

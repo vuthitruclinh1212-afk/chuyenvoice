@@ -2,12 +2,12 @@ import type { AudioExportFormat, ShadowingMuteMode, SynthesizedChunk } from "../
 import type { DspWorkerResponse } from "../workers/dspWorker";
 import {
   adjustNaturalSentencePauses,
-  applyShadowingMuteToPcm,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
   encodePcmToWavBuffer,
   processPcmSpeedAndPitch,
+  segmentChunkWithSilenceAndMute,
 } from "./audioDspCore";
 
 export { computeWaveformPeaks, decodeWavBufferToPcm, encodePcmToWavBuffer };
@@ -136,17 +136,23 @@ export async function processMasterChunksAsync(
     } else {
       const decoded = decodeWavBufferToPcm(chunk.wavBuffer);
       masterSampleRate = decoded.sampleRate || masterSampleRate;
-      const roleMuted = applyShadowingMuteToPcm(
+      const subPieces = segmentChunkWithSilenceAndMute(
         decoded.samples,
         decoded.sampleRate,
         chunk.cues,
         shadowingMute
       );
-      const pauseAdjusted =
-        extraPauseMs > 30
-          ? adjustNaturalSentencePauses(roleMuted, decoded.sampleRate, extraPauseMs * 0.55)
-          : roleMuted;
-      parts.push(processPcmSpeedAndPitch(pauseAdjusted, decoded.sampleRate, globalSpeed, globalPitch));
+      for (const sub of subPieces) {
+        if (sub.kind === "silence") {
+          parts.push(sub.samples);
+        } else {
+          const pauseAdjusted =
+            extraPauseMs > 30
+              ? adjustNaturalSentencePauses(sub.samples, decoded.sampleRate, extraPauseMs * 0.55)
+              : sub.samples;
+          parts.push(processPcmSpeedAndPitch(pauseAdjusted, decoded.sampleRate, globalSpeed, globalPitch));
+        }
+      }
 
       const next = chunks[index + 1];
       if (next && next.kind === "speech" && extraPauseMs > 0) {
