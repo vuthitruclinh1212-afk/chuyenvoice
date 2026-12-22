@@ -1274,3 +1274,257 @@ function writeAscii(view: DataView, offset: number, str: string) {
     view.setUint8(offset + i, str.charCodeAt(i));
   }
 }
+
+/**
+ * Applies smooth micro raised-cosine edge fade-in / fade-out (default 6ms) so concatenated
+ * speech chunks never produce audible clicks or pops at splice seams.
+ */
+export function applyClickFreeEdgeFades(samples: Int16Array, sampleRate: number, fadeMs = 6): Int16Array {
+  if (samples.length < 32) return samples;
+  const fadeSamples = Math.min(Math.floor(samples.length / 4), Math.max(8, Math.floor((sampleRate * fadeMs) / 1000)));
+  const out = new Int16Array(samples);
+  for (let k = 0; k < fadeSamples; k++) {
+    const gIn = 0.5 * (1 - Math.cos((Math.PI * k) / fadeSamples));
+    out[k] = Math.round(out[k] * gIn);
+    const tailIdx = out.length - fadeSamples + k;
+    const gOut = 0.5 * (1 + Math.cos((Math.PI * (k + 1)) / fadeSamples));
+    out[tailIdx] = Math.round(out[tailIdx] * gOut);
+  }
+  return out;
+}
+
+/**
+ * Mixes mono 16-bit speech PCM with a background ambient/music Float32 loop,
+ * using RMS voice envelope sidechain auto-ducking (smooth attack & release) + soft limiter.
+ */
+export function mixPcmWithBackgroundAndDucking(
+  voiceSamples: Int16Array,
+  sampleRate: number,
+  bgmLoopFloat: Float32Array,
+  options: {
+    bgmVolume: number; // 0..1 (typically 0.15 - 0.45)
+    autoDucking: boolean;
+    duckingDepth?: number; // 0..0.92 (how much to reduce BGM when speech is active, e.g. 0.72 => stays at 28%)
+  }
+): Int16Array {
+  if (voiceSamples.length === 0 || bgmLoopFloat.length === 0 || options.bgmVolume <= 0.001) {
+    return voiceSamples;
+  }
+
+  const len = voiceSamples.length;
+  const out = new Int16Array(len);
+  const bgmBaseGain = Math.max(0, Math.min(1.0, options.bgmVolume));
+  const duckDepth = Math.max(0, Math.min(0.92, options.duckingDepth ?? 0.72));
+
+  // Compute 20ms RMS speech envelope for smooth auto-ducking
+  const win = Math.max(64, Math.floor(sampleRate * 0.02));
+  const hop = Math.max(32, Math.floor(sampleRate * 0.01));
+  const frameCount = Math.max(1, Math.ceil(len / hop));
+  const speechActive = new Float32Array(frameCount);
+
+  if (options.autoDucking) {
+    for (let f = 0; f < frameCount; f++) {
+      const start = f * hop;
+      const end = Math.min(len, start + win);
+      let sumSq = 0;
+      for (let i = start; i < end; i++) {
+        const s = voiceSamples[i] / 32768;
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+      speechActive[f] = rms > 0.016 ? 1 : rms > 0.007 ? (rms - 0.007) / 0.009 : 0;
+    }
+  }
+
+  // Smooth attack/release gain envelope per sample
+  const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.04)); // ~40ms duck down
+  const releaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.38)); // ~380ms swell back
+  let duckGain = 1.0;
+
+  for (let i = 0; i < len; i++) {
+    let targetDuckGain = 1.0;
+    if (options.autoDucking) {
+      const fIdx = Math.min(frameCount - 1, Math.floor(i / hop));
+      targetDuckGain = 1.0 - speechActive[fIdx] * duckDepth;
+    }
+    const coeff = targetDuckGain < duckGain ? attackCoeff : releaseCoeff;
+    duckGain = coeff * duckGain + (1 - coeff) * targetDuckGain;
+
+    const voiceFloat = voiceSamples[i] / 32768;
+    const bgmFloat = bgmLoopFloat[i % bgmLoopFloat.length] * bgmBaseGain * duckGain;
+    let mixed = voiceFloat + bgmFloat;
+
+    // Gentle soft-clipping limiter above 0.92
+    if (Math.abs(mixed) > 0.92) {
+      mixed = Math.sign(mixed) * (0.92 + 0.08 * Math.tanh((Math.abs(mixed) - 0.92) * 4));
+    }
+    const s16 = mixed < 0 ? Math.round(mixed * 32768) : Math.round(mixed * 32767);
+    out[i] = Math.max(-32768, Math.min(32767, s16));
+  }
+
+  return out;
+}
+
+/**
+ * Assembles a 15m / 30m / 60m continuous Passive Listening WAV Blob using zero-copy Blob slice references
+ * (never allocates a monolithic 170MB buffer in RAM!).
+ */
+export function buildPassiveLoopWavBlob(
+  sourceWavBuffer: ArrayBuffer,
+  targetDurationSec: number,
+  interLoopGapSec = 2.0
+): {
+  wavBlob: Blob;
+  actualDurationSec: number;
+  repeatCount: number;
+  sampleRate: number;
+} {
+  const decoded = decodeWavBufferToPcm(sourceWavBuffer);
+  const sr = decoded.sampleRate || 24000;
+  const cycleSamples = applyClickFreeEdgeFades(decoded.samples, sr, 10);
+  const cycleBytes = new Uint8Array(
+    cycleSamples.buffer.slice(cycleSamples.byteOffset, cycleSamples.byteOffset + cycleSamples.byteLength)
+  ).buffer as ArrayBuffer;
+
+  const gapSampleCount = Math.max(0, Math.round(interLoopGapSec * sr));
+  const gapBytes = gapSampleCount > 0 ? new ArrayBuffer(gapSampleCount * 2) : null;
+
+  const oneCycleTotalSamples = cycleSamples.length + gapSampleCount;
+  const targetTotalSamples = Math.max(cycleSamples.length, Math.round(targetDurationSec * sr));
+  const repeatCount = Math.max(1, Math.round(targetTotalSamples / Math.max(1, oneCycleTotalSamples)));
+
+  const parts: BlobPart[] = [];
+  let totalDataSamples = 0;
+
+  for (let r = 0; r < repeatCount; r++) {
+    parts.push(cycleBytes);
+    totalDataSamples += cycleSamples.length;
+    if (gapBytes && r < repeatCount - 1) {
+      parts.push(gapBytes);
+      totalDataSamples += gapSampleCount;
+    }
+  }
+
+  const dataByteLength = totalDataSamples * 2;
+  const headerBuffer = new ArrayBuffer(44);
+  const view = new DataView(headerBuffer);
+  writeAscii(view, 0, "RIFF");
+  view.setUint32(4, 36 + dataByteLength, true);
+  writeAscii(view, 8, "WAVE");
+  writeAscii(view, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, "data");
+  view.setUint32(40, dataByteLength, true);
+
+  return {
+    wavBlob: new Blob([headerBuffer, ...parts], { type: "audio/wav" }),
+    actualDurationSec: totalDataSamples / sr,
+    repeatCount,
+    sampleRate: sr,
+  };
+}
+
+export interface MultiTrackMixClipInput {
+  lane: "dialogue" | "sfx" | "bgm";
+  startSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  crossfadeSec: number;
+  gain: number;
+  wavBuffer: ArrayBuffer;
+}
+
+/**
+ * Renders multi-track timeline clips (with drag positions, head/tail trims, raised-cosine overlap crossfades,
+ * and automatic BGM ducking when dialogue plays) into a single mastered WAV ArrayBuffer.
+ */
+export function renderMultiTrackMixdown(
+  clips: MultiTrackMixClipInput[],
+  targetSampleRate = 24000,
+  autoDuckBgm = true
+): { wavBuffer: ArrayBuffer; durationSec: number; waveformPeaks: number[] } {
+  if (clips.length === 0) {
+    const empty = new Int16Array(Math.floor(targetSampleRate * 0.5));
+    return {
+      wavBuffer: encodePcmToWavBuffer(empty, targetSampleRate),
+      durationSec: 0.5,
+      waveformPeaks: [],
+    };
+  }
+
+  let maxEndSec = 0.5;
+  const decodedClips = clips.map((clip) => {
+    const decoded = decodeWavBufferToPcm(clip.wavBuffer);
+    const sr = decoded.sampleRate || targetSampleRate;
+    const trimStartSample = Math.max(0, Math.min(decoded.samples.length, Math.round(clip.trimStartSec * sr)));
+    const trimEndSample = Math.max(0, Math.min(decoded.samples.length - trimStartSample, Math.round(clip.trimEndSec * sr)));
+    const usableEnd = Math.max(trimStartSample + 1, decoded.samples.length - trimEndSample);
+    const slice = decoded.samples.subarray(trimStartSample, usableEnd);
+    const dur = slice.length / sr;
+    const clipEnd = Math.max(0, clip.startSec) + dur;
+    if (clipEnd > maxEndSec) maxEndSec = clipEnd;
+    return { clip, slice, sr };
+  });
+
+  const totalSamples = Math.max(1, Math.ceil(maxEndSec * targetSampleRate));
+  const dialogueFloat = new Float32Array(totalSamples);
+  const bgmFloat = new Float32Array(totalSamples);
+
+  for (const item of decodedClips) {
+    const { clip, slice, sr } = item;
+    const startIdx = Math.max(0, Math.round(clip.startSec * targetSampleRate));
+    const ratio = sr / targetSampleRate;
+    const outLen = Math.max(1, Math.floor(slice.length / ratio));
+    const fadeSamples = Math.min(
+      Math.floor(outLen / 2),
+      Math.max(Math.floor(targetSampleRate * 0.008), Math.round(clip.crossfadeSec * targetSampleRate))
+    );
+
+    const targetArr = clip.lane === "bgm" ? bgmFloat : dialogueFloat;
+
+    for (let k = 0; k < outLen; k++) {
+      const dst = startIdx + k;
+      if (dst >= totalSamples) break;
+      const srcPos = Math.min(slice.length - 1, Math.floor(k * ratio));
+      let env = 1.0;
+      if (fadeSamples > 0) {
+        if (k < fadeSamples) {
+          env *= 0.5 * (1 - Math.cos((Math.PI * k) / fadeSamples));
+        } else if (k >= outLen - fadeSamples) {
+          const rem = outLen - 1 - k;
+          env *= 0.5 * (1 - Math.cos((Math.PI * rem) / fadeSamples));
+        }
+      }
+      targetArr[dst] += (slice[srcPos] / 32768) * clip.gain * env;
+    }
+  }
+
+  // Convert dialogueFloat to Int16 so we can reuse auto-ducking envelope if BGM clips exist
+  const dialogueInt16 = new Int16Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    const v = Math.max(-1, Math.min(1, dialogueFloat[i]));
+    dialogueInt16[i] = v < 0 ? Math.round(v * 32768) : Math.round(v * 32767);
+  }
+
+  const hasBgm = clips.some((c) => c.lane === "bgm");
+  const finalPcm = hasBgm
+    ? mixPcmWithBackgroundAndDucking(dialogueInt16, targetSampleRate, bgmFloat, {
+        bgmVolume: 1.0,
+        autoDucking: autoDuckBgm,
+        duckingDepth: 0.68,
+      })
+    : dialogueInt16;
+
+  return {
+    wavBuffer: encodePcmToWavBuffer(finalPcm, targetSampleRate),
+    durationSec: totalSamples / targetSampleRate,
+    waveformPeaks: computeWaveformPeaks(finalPcm, 96),
+  };
+}
+

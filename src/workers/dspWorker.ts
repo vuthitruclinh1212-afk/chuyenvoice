@@ -1,5 +1,6 @@
 import {
   adjustNaturalSentencePauses,
+  applyClickFreeEdgeFades,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
@@ -13,7 +14,7 @@ export interface DspMasterRequest {
   id: number;
   type: "process_master";
   wavBuffers: {
-    kind: "speech" | "silence";
+    kind: "speech" | "silence" | "sfx";
     durationSec: number;
     wavBuffer?: ArrayBuffer;
     cues?: SubtitleCue[];
@@ -65,18 +66,18 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
     if (msg.type === "process_master") {
       let masterSampleRate = 24000;
       const decodedChunks: {
-        kind: "speech" | "silence";
+        kind: "speech" | "silence" | "sfx";
         samples: Int16Array;
         sampleRate: number;
         cues?: SubtitleCue[];
       }[] = [];
 
       for (const item of msg.wavBuffers) {
-        if (item.kind === "speech" && item.wavBuffer) {
+        if ((item.kind === "speech" || item.kind === "sfx") && item.wavBuffer) {
           const decoded = decodeWavBufferToPcm(item.wavBuffer);
           masterSampleRate = decoded.sampleRate || masterSampleRate;
           decodedChunks.push({
-            kind: "speech",
+            kind: item.kind,
             samples: decoded.samples,
             sampleRate: decoded.sampleRate,
             cues: item.cues,
@@ -98,10 +99,11 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
 
       decodedChunks.forEach((chunk, index) => {
         if (chunk.kind === "silence") {
-          // Keep explicit [Nghỉ Xs] pauses at exact user duration (not sped up awkwardly)
           processedParts.push(chunk.samples);
+        } else if (chunk.kind === "sfx") {
+          // Preserve built-in SFX natural pitch/speed with smooth edges
+          processedParts.push(applyClickFreeEdgeFades(chunk.samples, chunk.sampleRate, 6));
         } else {
-          // Step 1: Zero-API-call [Nghỉ Xs] silence splicing + zero-token shadowing mute BEFORE WSOLA
           const subPieces = segmentChunkWithSilenceAndMute(
             chunk.samples,
             chunk.sampleRate,
@@ -122,13 +124,12 @@ self.onmessage = (event: MessageEvent<DspWorkerRequest>) => {
                 msg.globalSpeed,
                 msg.globalPitch
               );
-              processedParts.push(dspSamples);
+              processedParts.push(applyClickFreeEdgeFades(dspSamples, chunk.sampleRate, 6));
             }
           }
 
-          // Also splice explicit gap between consecutive speech chunks if next chunk is speech
           const next = decodedChunks[index + 1];
-          if (next && next.kind === "speech" && interChunkPauseSamples > 0) {
+          if (next && next.kind === "speech" && extraPauseMs > 0) {
             processedParts.push(new Int16Array(interChunkPauseSamples));
           }
         }

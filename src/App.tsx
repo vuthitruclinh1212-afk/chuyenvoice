@@ -1,11 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import {
+  Sparkles,
+  Mic,
+  Sliders,
+  AudioLines,
+  Layers,
+  Repeat,
+  Headphones,
+  BarChart3,
+} from "lucide-react";
 import {
   AcousticPresetId,
+  AmbientBgmId,
+  CustomVoiceProfile,
   EMOTION_PRESETS,
   ExportQualityKey,
   HistoryRecordMeta,
   ShadowingMuteMode,
+  StudioProSubTab,
   StudioTab,
   SubtitleCue,
   SynthesizedChunk,
@@ -15,10 +27,13 @@ import {
 import { SAMPLE_SCRIPTS } from "./data/sampleScripts";
 import { parseScriptUnified, type SynthesisBatchPiece } from "./shared/scriptParser";
 import {
+  applyBackgroundMixToWav,
   convertWavBufferToExportAsync,
   processMasterChunksAsync,
   triggerBlobDownload,
 } from "./utils/audioEngine";
+import { decodeUploadedAudioToMonoFloat, getBuiltinSfxWavBuffer } from "./utils/ambientSfxEngine";
+import { recordUsageEvent } from "./utils/usageTracker";
 import { applyAcousticPresetToWav } from "./utils/webAudioStudio";
 import { generateLrcContent, generateSrtContent } from "./utils/subtitleExporter";
 import {
@@ -31,13 +46,17 @@ import {
 import { SirenCrestLogo } from "./components/SirenChrome";
 import { CastSidebar } from "./components/CastSidebar";
 import { ScriptOrchestratorPanel } from "./components/ScriptOrchestratorPanel";
-import { MasterExportDeck } from "./components/MasterExportDeck";
+import { MasterDeckHandle, MasterExportDeck } from "./components/MasterExportDeck";
 import { ConversionHistoryPanel } from "./components/ConversionHistoryPanel";
 import {
   CastDirectoryTab,
   MasterAcousticSubtitleTab,
   VoiceVaultTab,
 } from "./components/SecondaryStudioTabs";
+import { AdvancedVoiceStudioTab } from "./components/AdvancedVoiceStudioTab";
+import { MultiTrackTimelineTab } from "./components/MultiTrackTimelineTab";
+import { DictationTrainerTab } from "./components/DictationTrainerTab";
+import { UsageBudgetTab } from "./components/UsageBudgetTab";
 
 interface BinaryTtsResponse {
   wavBuffer: ArrayBuffer;
@@ -161,6 +180,9 @@ export default function App() {
   const [scriptText, setScriptText] = useState<string>(SAMPLE_SCRIPTS[0].content);
   const [fileName, setFileName] = useState<string>(SAMPLE_SCRIPTS[0].suggestedFileName);
   const [voiceMode, setVoiceMode] = useState<VoiceSynthesisMode>("auto_multi");
+  const [autoNativeForeignPronunciation, setAutoNativeForeignPronunciation] =
+    useState<boolean>(true);
+  const [studioProSubTab, setStudioProSubTab] = useState<StudioProSubTab>("voice_clone");
   const [maleVoice, setMaleVoice] = useState<VoiceId>("Charon");
   const [femaleVoice, setFemaleVoice] = useState<VoiceId>("Kore");
   const [singleVoice, setSingleVoice] = useState<VoiceId>("Kore");
@@ -175,12 +197,17 @@ export default function App() {
   const [characterVoiceMap, setCharacterVoiceMap] = useState<Record<string, VoiceId>>({});
   const [characterGenderMap, setCharacterGenderMap] = useState<Record<string, "male" | "female">>({});
 
-  // Master Console DSP & Export Settings (all 0-token local!)
+  // Master Console DSP, 0-Token BGM & Export Settings (all 0-token local!)
   const [globalSpeed, setGlobalSpeed] = useState<number>(1.0);
   const [globalPitch, setGlobalPitch] = useState<number>(0);
   const [pauseBetweenMs, setPauseBetweenMs] = useState<number>(0);
   const [shadowingMute, setShadowingMute] = useState<ShadowingMuteMode>("off");
   const [acousticPreset, setAcousticPreset] = useState<AcousticPresetId>("clean_studio");
+  const [bgmId, setBgmId] = useState<AmbientBgmId>("none");
+  const [bgmVolume, setBgmVolume] = useState<number>(0.22);
+  const [autoDucking, setAutoDucking] = useState<boolean>(true);
+  const [customBgmSamples, setCustomBgmSamples] = useState<Float32Array | null>(null);
+  const [customBgmName, setCustomBgmName] = useState<string | null>(null);
   const [exportQuality, setExportQuality] = useState<ExportQualityKey>("mp3_320");
 
   // Synthesized Raw Audio State & Processed Master State
@@ -210,6 +237,7 @@ export default function App() {
   // Client-side per-batch cache (0 extra tokens on unchanged batches!)
   const speechBatchCacheRef = useRef<Map<string, BinaryTtsResponse>>(new Map());
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const masterDeckRef = useRef<MasterDeckHandle | null>(null);
   const masterUrlRef = useRef<string | null>(null);
   const dspRequestVersionRef = useRef<number>(0);
 
@@ -238,6 +266,7 @@ export default function App() {
         characterVoiceMap,
         characterGenderMap,
         shadowingMute: "off",
+        autoNativeForeignPronunciation,
       }),
     [
       scriptText,
@@ -251,6 +280,7 @@ export default function App() {
       singleVoice,
       characterVoiceMap,
       characterGenderMap,
+      autoNativeForeignPronunciation,
     ]
   );
 
@@ -273,20 +303,28 @@ export default function App() {
         if (myVersion !== dspRequestVersionRef.current) return;
 
         // Step 2: 0-Token Web Audio API Studio Acoustic Preset (OfflineAudioContext)
-        const mastered = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
+        const acousticOut = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
         if (myVersion !== dspRequestVersionRef.current) return;
+
+        // Step 3: 0-Token Built-in / Uploaded Background Music + Sidechain Auto-Ducking
+        const finalMaster = applyBackgroundMixToWav(acousticOut.wavBuffer, {
+          bgmId,
+          bgmVolume,
+          autoDucking,
+          customBgmSamples,
+        });
 
         // Revoke previous Blob URL to prevent memory leak
         if (masterUrlRef.current) {
           URL.revokeObjectURL(masterUrlRef.current);
         }
-        const nextUrl = URL.createObjectURL(mastered.wavBlob);
+        const nextUrl = URL.createObjectURL(finalMaster.wavBlob);
         masterUrlRef.current = nextUrl;
 
-        setMasterWavBuffer(mastered.wavBuffer);
-        setMasterWavBlob(mastered.wavBlob);
+        setMasterWavBuffer(finalMaster.wavBuffer);
+        setMasterWavBlob(finalMaster.wavBlob);
         setMasterAudioUrl(nextUrl);
-        setMasterDurationSec(mastered.durationSec);
+        setMasterDurationSec(finalMaster.durationSec);
         setWaveformPeaks(dspOut.waveformPeaks);
       } catch (err) {
         console.warn("DSP pipeline error:", err);
@@ -298,7 +336,18 @@ export default function App() {
     }, 120);
 
     return () => window.clearTimeout(timer);
-  }, [rawChunks, globalSpeed, globalPitch, pauseBetweenMs, shadowingMute, acousticPreset]);
+  }, [
+    rawChunks,
+    globalSpeed,
+    globalPitch,
+    pauseBetweenMs,
+    shadowingMute,
+    acousticPreset,
+    bgmId,
+    bgmVolume,
+    autoDucking,
+    customBgmSamples,
+  ]);
 
   // Helper: Insert quick tag into script
   const handleInsertQuickTag = (snippet: string, placeAtStart = false) => {
@@ -397,6 +446,32 @@ export default function App() {
           continue;
         }
 
+        if (piece.type === "sfx") {
+          const sfxWav = getBuiltinSfxWavBuffer(piece.sfxId, 24000);
+          builtChunks.push({
+            id: `chunk-sfx-${i}`,
+            kind: "sfx",
+            sampleRate: 24000,
+            durationSec: piece.durationSec,
+            wavBuffer: sfxWav,
+            sfxId: piece.sfxId,
+            cues: [],
+          });
+          builtCues.push({
+            index: cueIndex++,
+            speakerName: "SFX",
+            characterKey: "sfx",
+            gender: "male",
+            text: `[${piece.label}]`,
+            startSec: Math.round(cursorSec * 1000) / 1000,
+            endSec: Math.round((cursorSec + piece.durationSec) * 1000) / 1000,
+            isSfx: true,
+            sfxId: piece.sfxId,
+          });
+          cursorSec += piece.durationSec;
+          continue;
+        }
+
         speechIdx++;
         setGenerationProgressText(
           speechPiecesCount > 1
@@ -410,7 +485,8 @@ export default function App() {
           singleVoice,
           stylePrompt,
           ...speechPiece.turns.map(
-            (t) => `${t.voiceName}|${t.isTitle ? 1 : 0}|${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}|${t.emotionHint}|${t.cleanText}`
+            (t) =>
+              `${t.voiceName}|${t.isTitle ? 1 : 0}|${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}|${t.emotionHint}|${t.mixedLanguageHint || ""}|${t.cleanText}`
           ),
         ].join("::");
 
@@ -497,7 +573,20 @@ export default function App() {
         pauseBetweenMs,
         shadowingMute
       );
-      const mastered = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
+      const acousticOut = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
+      const mastered = applyBackgroundMixToWav(acousticOut.wavBuffer, {
+        bgmId,
+        bgmVolume,
+        autoDucking,
+        customBgmSamples,
+      });
+
+      recordUsageEvent({
+        charsConverted: apiCallsMade > 0 ? parsedScript.charCount : 0,
+        audioDurationSec: mastered.durationSec,
+        apiCalls: apiCallsMade,
+        cacheHits,
+      });
 
       const cleanTitle =
         fileName.trim() ||
@@ -714,12 +803,111 @@ export default function App() {
     setHistoryRecords((prev) => prev.filter((r) => r.id !== id));
   };
 
+  const handleUploadCustomBgm = async (file: File) => {
+    setErrorMessage(null);
+    try {
+      const decoded = await decodeUploadedAudioToMonoFloat(file, 24000);
+      setCustomBgmSamples(decoded.samples);
+      setCustomBgmName(file.name);
+      setBgmId("custom");
+      setStatusBanner(`Đã nạp nhạc nền "${file.name}" (${decoded.durationSec.toFixed(1)}s · 0 Token).`);
+    } catch {
+      setErrorMessage("Không thể đọc file nhạc nền. Hãy chọn định dạng WAV, MP3, M4A hoặc OGG hợp lệ.");
+    }
+  };
+
+  const handleApplyProfileToStudio = (profile: CustomVoiceProfile) => {
+    if (profile.gender === "female") {
+      setFemaleVoice(profile.baseVoice);
+    } else {
+      setMaleVoice(profile.baseVoice);
+    }
+    if (voiceMode === "single") {
+      setSingleVoice(profile.baseVoice);
+    }
+    const clampedPitch = Math.max(-6, Math.min(6, Math.round(profile.pitchShiftSemitones)));
+    const clampedSpeed = Math.max(0.5, Math.min(2.0, Math.round(profile.speedFactor * 20) / 20));
+    setGlobalPitch(clampedPitch);
+    setGlobalSpeed(clampedSpeed);
+    setStatusBanner(
+      `Đã áp dụng cấu hình giọng "${profile.name}" (nền ${profile.baseVoice}, cao độ ${
+        clampedPitch >= 0 ? `+${clampedPitch}` : clampedPitch
+      } st) vào Phòng Thu.`
+    );
+  };
+
+  // #12 Pro Keyboard Shortcuts: Ctrl/Cmd+Enter (Generate), Space (Play/Pause), Left/Right (Seek 3s / Shift+5s)
+  const latestShortcutsRef = useRef({
+    canGenerate: false,
+    onGenerate: handleGenerateVoice,
+  });
+  latestShortcutsRef.current = {
+    canGenerate: !isGenerating && parsedScript.turnCount > 0,
+    onGenerate: handleGenerateVoice,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        if (latestShortcutsRef.current.canGenerate) {
+          latestShortcutsRef.current.onGenerate();
+        }
+        return;
+      }
+
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName?.toUpperCase() || "";
+      const isTyping =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(active?.isContentEditable);
+      if (isTyping) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        if (masterDeckRef.current) {
+          e.preventDefault();
+          masterDeckRef.current.togglePlayPause();
+        }
+      } else if (e.key === "ArrowLeft") {
+        if (masterDeckRef.current) {
+          e.preventDefault();
+          masterDeckRef.current.seekBy(e.shiftKey ? -5 : -3);
+        }
+      } else if (e.key === "ArrowRight") {
+        if (masterDeckRef.current) {
+          e.preventDefault();
+          masterDeckRef.current.seekBy(e.shiftKey ? 5 : 3);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const navItems: { id: StudioTab; label: string }[] = [
     { id: "script", label: "Kịch Bản" },
     { id: "cast", label: "Dàn Diễn Viên" },
     { id: "master", label: "Bàn Trộn Master" },
-    { id: "history", label: `Lịch Sử (${historyRecords.length})` },
+    { id: "history", label: `Lịch Sử & Ngủ (${historyRecords.length})` },
     { id: "voices", label: "Kho Giọng Ca" },
+    { id: "studio_pro", label: "Phòng Thu Pro" },
+  ];
+
+  const studioProTabs: {
+    id: StudioProSubTab;
+    label: string;
+    icon: React.FC<{ className?: string }>;
+  }[] = [
+    { id: "voice_clone", label: "Nhân Bản Giọng", icon: Mic },
+    { id: "voice_blend", label: "Trộn Hai Giọng %", icon: Sliders },
+    { id: "voice_mic_sts", label: "Đổi Giọng Micro", icon: AudioLines },
+    { id: "multitrack", label: "Biên Tập Đa Tầng", icon: Layers },
+    { id: "passive_loop", label: "Nghe Thụ Động 1h", icon: Repeat },
+    { id: "dictation", label: "Luyện Nghe Chép", icon: Headphones },
+    { id: "usage_budget", label: "Thống Kê API", icon: BarChart3 },
   ];
 
   return (
@@ -842,6 +1030,8 @@ export default function App() {
                   onChangeEmotionIdx={setSelectedEmotionIdx}
                   voiceMode={voiceMode}
                   onChangeVoiceMode={setVoiceMode}
+                  autoNativeForeignPronunciation={autoNativeForeignPronunciation}
+                  onChangeAutoNativeForeignPronunciation={setAutoNativeForeignPronunciation}
                   shadowingMute={shadowingMute}
                   isGenerating={isGenerating}
                   generationProgressText={generationProgressText}
@@ -918,9 +1108,77 @@ export default function App() {
           />
         )}
 
+        {/* DEDICATED STUDIO PRO WORKSPACE (Advanced features kept cleanly off the main Script tab) */}
+        {activeTab === "studio_pro" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#05101A]/90 border border-cyan-500/25 overflow-x-auto">
+              {studioProTabs.map((sub) => {
+                const Icon = sub.icon;
+                const active = studioProSubTab === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setStudioProSubTab(sub.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                      active
+                        ? "bg-gradient-to-r from-cyan-500/25 to-emerald-500/25 border border-cyan-400/45 text-cyan-100"
+                        : "text-slate-300/80 hover:text-cyan-100 hover:bg-cyan-500/10 border border-transparent"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 text-emerald-300" />
+                    {sub.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {(studioProSubTab === "voice_clone" ||
+              studioProSubTab === "voice_blend" ||
+              studioProSubTab === "voice_mic_sts") && (
+              <AdvancedVoiceStudioTab
+                initialSection={
+                  studioProSubTab === "voice_blend"
+                    ? "blend"
+                    : studioProSubTab === "voice_mic_sts"
+                    ? "mic_sts"
+                    : "clone"
+                }
+                onApplyProfileToStudio={handleApplyProfileToStudio}
+              />
+            )}
+
+            {(studioProSubTab === "multitrack" || studioProSubTab === "passive_loop") && (
+              <MultiTrackTimelineTab
+                initialSection={
+                  studioProSubTab === "passive_loop" ? "passive_loop" : "multitrack"
+                }
+                rawChunks={rawChunks}
+                masterWavBuffer={masterWavBuffer}
+                masterDurationSec={masterDurationSec}
+                fileName={fileName}
+                historyRecords={historyRecords}
+              />
+            )}
+
+            {studioProSubTab === "dictation" && (
+              <DictationTrainerTab
+                masterAudioUrl={masterAudioUrl}
+                masterDurationSec={masterDurationSec}
+                baseCues={baseCues}
+                baseDurationSec={baseDurationSec}
+                historyRecords={historyRecords}
+              />
+            )}
+
+            {studioProSubTab === "usage_budget" && <UsageBudgetTab />}
+          </div>
+        )}
+
         {/* Persistent Bottom Master Audio Console on Script & Master tabs */}
         {(activeTab === "script" || activeTab === "master") && (
           <MasterExportDeck
+            ref={masterDeckRef}
             hasAudio={Boolean(masterAudioUrl)}
             masterAudioUrl={masterAudioUrl}
             masterDurationSec={masterDurationSec}
@@ -940,6 +1198,14 @@ export default function App() {
             onChangeShadowingMute={setShadowingMute}
             acousticPreset={acousticPreset}
             onChangeAcousticPreset={setAcousticPreset}
+            bgmId={bgmId}
+            onChangeBgmId={setBgmId}
+            bgmVolume={bgmVolume}
+            onChangeBgmVolume={setBgmVolume}
+            autoDucking={autoDucking}
+            onChangeAutoDucking={setAutoDucking}
+            customBgmName={customBgmName}
+            onUploadCustomBgm={handleUploadCustomBgm}
             isExporting={isExporting}
             savedJustNow={savedJustNow}
             onSaveToHistory={handleSaveMasterToHistory}

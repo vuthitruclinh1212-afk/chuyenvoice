@@ -5,6 +5,7 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import synthesizeSegmentHandler from "./api/synthesize-segment";
+import voiceStudioHandler from "./api/voice-studio";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,11 +14,11 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Aligned with Vercel Serverless 4.5MB payload limit
-  app.use(express.json({ limit: "4mb" }));
+  app.use(express.json({ limit: "12mb" }));
 
   // Mount API routes (shared with Vercel /api/*.ts Serverless Functions)
   app.post("/api/synthesize-segment", (req, res) => synthesizeSegmentHandler(req, res));
+  app.post("/api/voice-studio", (req, res) => voiceStudioHandler(req, res));
 
   // Strict JSON fallback for any unmatched /api/* route or wrong HTTP method
   // Prevents SPA fallback from ever returning HTML for API requests

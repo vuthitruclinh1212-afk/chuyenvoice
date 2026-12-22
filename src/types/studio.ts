@@ -39,7 +39,49 @@ export type AcousticPresetId =
 
 export type AcousticPresetCategory = "studio" | "space" | "fx";
 
-export type StudioTab = "script" | "cast" | "master" | "history" | "voices";
+export type BuiltinSfxId = "door_open" | "page_turn" | "bell" | "applause";
+
+export type AmbientBgmId = "none" | "soft_music" | "rain" | "ocean" | "custom";
+
+export type StudioTab = "script" | "cast" | "master" | "history" | "voices" | "studio_pro";
+
+export type StudioProSubTab =
+  | "voice_clone"
+  | "voice_blend"
+  | "voice_mic_sts"
+  | "multitrack"
+  | "passive_loop"
+  | "dictation"
+  | "usage_budget";
+
+export interface CustomVoiceProfile {
+  id: string;
+  name: string;
+  kind: "cloned" | "blended";
+  gender: "male" | "female";
+  baseVoice: VoiceId;
+  secondaryVoice?: VoiceId;
+  blendRatio?: number; // 0..100 percent of baseVoice
+  pitchShiftSemitones: number;
+  speedFactor: number;
+  stylePrompt: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface MultiTrackClip {
+  id: string;
+  lane: "dialogue" | "sfx" | "bgm";
+  label: string;
+  speakerName?: string;
+  startSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  rawDurationSec: number;
+  crossfadeSec: number;
+  gain: number;
+  wavBuffer: ArrayBuffer;
+}
 
 export interface VoiceOption {
   id: VoiceId;
@@ -80,17 +122,20 @@ export interface SubtitleCue {
   isTitle?: boolean;
   muted?: boolean;
   postSilenceSec?: number;
+  isSfx?: boolean;
+  sfxId?: BuiltinSfxId;
 }
 
 export interface SynthesizedChunk {
   id: string;
-  kind: "speech" | "silence";
+  kind: "speech" | "silence" | "sfx";
   sampleRate: number;
   durationSec: number;
   // Raw WAV bytes stored cleanly (no bloaty base64 strings kept around unnecessarily)
   wavBuffer?: ArrayBuffer;
   // Optional metadata for shadowing mute & subtitle alignment
   speakerGender?: "male" | "female" | "mixed";
+  sfxId?: BuiltinSfxId;
   cues: SubtitleCue[];
 }
 

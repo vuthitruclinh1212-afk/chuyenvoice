@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -8,20 +8,29 @@ import {
   Loader2,
   Subtitles,
   Wand2,
+  Waves,
+  Upload,
 } from "lucide-react";
 import {
   ACOUSTIC_CATEGORY_LABELS,
   ACOUSTIC_PRESETS,
   AcousticPresetCategory,
   AcousticPresetId,
+  AmbientBgmId,
   ExportQualityKey,
   ShadowingMuteMode,
   SubtitleCue,
   VoiceSynthesisMode,
 } from "../types/studio";
+import { AMBIENT_BGM_LIBRARY } from "../utils/ambientSfxEngine";
 import { formatTimecode } from "../utils/audioEngine";
 import { computeScaledCues } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
+
+export interface MasterDeckHandle {
+  togglePlayPause: () => void;
+  seekBy: (deltaSec: number) => void;
+}
 
 interface MasterExportDeckProps {
   hasAudio: boolean;
@@ -43,6 +52,14 @@ interface MasterExportDeckProps {
   onChangeShadowingMute: (mode: ShadowingMuteMode) => void;
   acousticPreset: AcousticPresetId;
   onChangeAcousticPreset: (preset: AcousticPresetId) => void;
+  bgmId: AmbientBgmId;
+  onChangeBgmId: (id: AmbientBgmId) => void;
+  bgmVolume: number;
+  onChangeBgmVolume: (vol: number) => void;
+  autoDucking: boolean;
+  onChangeAutoDucking: (v: boolean) => void;
+  customBgmName: string | null;
+  onUploadCustomBgm: (file: File) => void;
   isExporting: boolean;
   savedJustNow: boolean;
   onSaveToHistory: () => void;
@@ -61,47 +78,60 @@ const SHADOWING_STEPS: { value: number; mode: ShadowingMuteMode; label: string }
   { value: 2, mode: "mute_female", label: "Tắt Nữ" },
 ];
 
-export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
-  hasAudio,
-  masterAudioUrl,
-  masterDurationSec,
-  waveformPeaks,
-  isProcessingDsp,
-  fileName,
-  onChangeFileName,
-  exportQuality,
-  onChangeExportQuality,
-  globalSpeed,
-  onChangeGlobalSpeed,
-  globalPitch,
-  onChangeGlobalPitch,
-  pauseBetweenMs,
-  onChangePauseBetweenMs,
-  shadowingMute,
-  onChangeShadowingMute,
-  acousticPreset,
-  onChangeAcousticPreset,
-  isExporting,
-  savedJustNow,
-  onSaveToHistory,
-  onDownloadMaster,
-  onDownloadSrt,
-  hasSubtitles,
-  cues = [],
-  baseDurationSec = 0,
-  voiceMode = "auto_multi",
-  onPlaybackTimeUpdate,
-}) => {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const lastPlaybackRef = useRef<{ time: number; duration: number; wasPlaying: boolean }>({
-    time: 0,
-    duration: 0,
-    wasPlaying: false,
-  });
-  const pendingRestoreTimeRef = useRef<{ time: number; resume: boolean } | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(masterDurationSec);
+export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckProps>(
+  (
+    {
+      hasAudio,
+      masterAudioUrl,
+      masterDurationSec,
+      waveformPeaks,
+      isProcessingDsp,
+      fileName,
+      onChangeFileName,
+      exportQuality,
+      onChangeExportQuality,
+      globalSpeed,
+      onChangeGlobalSpeed,
+      globalPitch,
+      onChangeGlobalPitch,
+      pauseBetweenMs,
+      onChangePauseBetweenMs,
+      shadowingMute,
+      onChangeShadowingMute,
+      acousticPreset,
+      onChangeAcousticPreset,
+      bgmId,
+      onChangeBgmId,
+      bgmVolume,
+      onChangeBgmVolume,
+      autoDucking,
+      onChangeAutoDucking,
+      customBgmName,
+      onUploadCustomBgm,
+      isExporting,
+      savedJustNow,
+      onSaveToHistory,
+      onDownloadMaster,
+      onDownloadSrt,
+      hasSubtitles,
+      cues = [],
+      baseDurationSec = 0,
+      voiceMode = "auto_multi",
+      onPlaybackTimeUpdate,
+    },
+    ref
+  ) => {
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const bgmFileInputRef = useRef<HTMLInputElement | null>(null);
+    const lastPlaybackRef = useRef<{ time: number; duration: number; wasPlaying: boolean }>({
+      time: 0,
+      duration: 0,
+      wasPlaying: false,
+    });
+    const pendingRestoreTimeRef = useRef<{ time: number; resume: boolean } | null>(null);
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [duration, setDuration] = useState(masterDurationSec);
 
   useEffect(() => {
     setDuration(masterDurationSec);
@@ -137,12 +167,28 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio || !masterAudioUrl) return;
-    if (isPlaying) {
-      audio.pause();
-    } else {
+    if (audio.paused) {
       audio.play().catch((e) => console.warn("Playback error:", e));
+    } else {
+      audio.pause();
     }
   };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      togglePlayPause: togglePlay,
+      seekBy: (deltaSec: number) => {
+        const audio = audioRef.current;
+        if (!audio || !hasAudio || duration <= 0) return;
+        const nextSec = Math.max(0, Math.min(duration, audio.currentTime + deltaSec));
+        audio.currentTime = nextSec;
+        setCurrentTime(nextSec);
+        onPlaybackTimeUpdate?.(nextSec);
+      },
+    }),
+    [hasAudio, duration, masterAudioUrl]
+  );
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
     const audio = audioRef.current;
@@ -483,6 +529,87 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
               {ACOUSTIC_PRESETS.find((p) => p.id === acousticPreset)?.description}
             </span>
           </div>
+
+          {/* 0-Token Ambient/BGM Mixer + Sidechain Auto-Ducking */}
+          <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-cyan-500/15 text-[11px]">
+            <span className="inline-flex items-center gap-1 text-slate-300 shrink-0">
+              <Waves className="w-3.5 h-3.5 text-cyan-300" />
+              Nhạc nền (0 Token):
+            </span>
+
+            <select
+              aria-label="Chọn nhạc nền hoặc âm thanh môi trường"
+              value={bgmId}
+              onChange={(e) => {
+                const next = e.target.value as AmbientBgmId;
+                onChangeBgmId(next);
+                if (next === "custom" && !customBgmName) {
+                  bgmFileInputRef.current?.click();
+                }
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-cyan-500/35 text-[11px] font-semibold text-cyan-100 focus:outline-none cursor-pointer"
+            >
+              {AMBIENT_BGM_LIBRARY.map((b) => (
+                <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
+                  {b.label}
+                </option>
+              ))}
+            </select>
+
+            <input
+              ref={bgmFileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadCustomBgm(f);
+                e.target.value = "";
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={() => bgmFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#081D2C] hover:bg-[#0E2C42] border border-slate-600/70 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Upload className="w-3 h-3 text-emerald-300" />
+              {customBgmName ? customBgmName.slice(0, 18) : "Chèn file nhạc"}
+            </button>
+
+            {bgmId !== "none" && (
+              <>
+                <div className="flex items-center gap-1.5 min-w-[125px]">
+                  <span className="text-slate-400">Âm lượng:</span>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.6}
+                    step={0.05}
+                    value={bgmVolume}
+                    onChange={(e) => onChangeBgmVolume(parseFloat(e.target.value))}
+                    className="siren-slider w-16"
+                  />
+                  <span className="font-mono text-cyan-200 tabular-nums">
+                    {Math.round(bgmVolume * 100)}%
+                  </span>
+                </div>
+
+                <label
+                  className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer select-none whitespace-nowrap shrink-0"
+                  title="Tự động giảm âm lượng nhạc nền khi giọng đọc cất lên và tăng nhẹ lại trong khoảng nghỉ"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoDucking}
+                    onChange={(e) => onChangeAutoDucking(e.target.checked)}
+                    className="accent-emerald-400 rounded cursor-pointer"
+                  />
+                  <span>Tự giảm âm khi đọc</span>
+                </label>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Right: Filename + Quality Format + Save / SRT / Single Master Download */}
@@ -559,8 +686,13 @@ export const MasterExportDeck: React.FC<MasterExportDeckProps> = ({
               Tải ({extLabel})
             </button>
           </div>
+          <div className="text-[10px] text-slate-400/90 text-right tabular-nums">
+            Phím tắt: Space Phát/Dừng · ←/→ Tua 3s · Ctrl+Enter Tạo giọng
+          </div>
         </div>
       </div>
     </section>
   );
-};
+});
+
+MasterExportDeck.displayName = "MasterExportDeck";

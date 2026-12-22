@@ -1,14 +1,17 @@
-import type { AudioExportFormat, ShadowingMuteMode, SynthesizedChunk } from "../types/studio";
+import type { AmbientBgmId, AudioExportFormat, ShadowingMuteMode, SynthesizedChunk } from "../types/studio";
 import type { DspWorkerResponse } from "../workers/dspWorker";
 import {
   adjustNaturalSentencePauses,
+  applyClickFreeEdgeFades,
   computeWaveformPeaks,
   decodeWavBufferToPcm,
   encodePcmToMp3Buffer,
   encodePcmToWavBuffer,
+  mixPcmWithBackgroundAndDucking,
   processPcmSpeedAndPitch,
   segmentChunkWithSilenceAndMute,
 } from "./audioDspCore";
+import { generateBuiltinAmbientLoop } from "./ambientSfxEngine";
 
 export { computeWaveformPeaks, decodeWavBufferToPcm, encodePcmToWavBuffer };
 
@@ -133,6 +136,10 @@ export async function processMasterChunksAsync(
   chunks.forEach((chunk, index) => {
     if (chunk.kind === "silence" || !chunk.wavBuffer) {
       parts.push(new Int16Array(Math.max(0, Math.round(chunk.durationSec * masterSampleRate))));
+    } else if (chunk.kind === "sfx") {
+      const decoded = decodeWavBufferToPcm(chunk.wavBuffer);
+      masterSampleRate = decoded.sampleRate || masterSampleRate;
+      parts.push(applyClickFreeEdgeFades(decoded.samples, decoded.sampleRate, 6));
     } else {
       const decoded = decodeWavBufferToPcm(chunk.wavBuffer);
       masterSampleRate = decoded.sampleRate || masterSampleRate;
@@ -150,7 +157,13 @@ export async function processMasterChunksAsync(
             extraPauseMs > 30
               ? adjustNaturalSentencePauses(sub.samples, decoded.sampleRate, extraPauseMs * 0.55)
               : sub.samples;
-          parts.push(processPcmSpeedAndPitch(pauseAdjusted, decoded.sampleRate, globalSpeed, globalPitch));
+          const dspSamples = processPcmSpeedAndPitch(
+            pauseAdjusted,
+            decoded.sampleRate,
+            globalSpeed,
+            globalPitch
+          );
+          parts.push(applyClickFreeEdgeFades(dspSamples, decoded.sampleRate, 6));
         }
       }
 
@@ -176,6 +189,61 @@ export async function processMasterChunksAsync(
     sampleRate: masterSampleRate,
     durationSec: masterSampleRate > 0 ? totalLen / masterSampleRate : 0,
     waveformPeaks: computeWaveformPeaks(merged, 96),
+  };
+}
+
+/**
+ * Applies 0-Token built-in or user-uploaded background music/ambient track with RMS auto-ducking.
+ */
+export function applyBackgroundMixToWav(
+  inputWavBuffer: ArrayBuffer,
+  options: {
+    bgmId: AmbientBgmId;
+    bgmVolume: number;
+    autoDucking: boolean;
+    customBgmSamples?: Float32Array | null;
+  }
+): { wavBuffer: ArrayBuffer; wavBlob: Blob; sampleRate: number; durationSec: number } {
+  const decoded = decodeWavBufferToPcm(inputWavBuffer);
+  const sr = decoded.sampleRate || 24000;
+
+  if (options.bgmId === "none" || options.bgmVolume <= 0.001) {
+    return {
+      wavBuffer: inputWavBuffer,
+      wavBlob: new Blob([inputWavBuffer], { type: "audio/wav" }),
+      sampleRate: sr,
+      durationSec: decoded.durationSec,
+    };
+  }
+
+  let loopSamples: Float32Array | null = null;
+  if (options.bgmId === "custom") {
+    loopSamples = options.customBgmSamples || null;
+  } else {
+    loopSamples = generateBuiltinAmbientLoop(options.bgmId, sr);
+  }
+
+  if (!loopSamples || loopSamples.length === 0) {
+    return {
+      wavBuffer: inputWavBuffer,
+      wavBlob: new Blob([inputWavBuffer], { type: "audio/wav" }),
+      sampleRate: sr,
+      durationSec: decoded.durationSec,
+    };
+  }
+
+  const mixed = mixPcmWithBackgroundAndDucking(decoded.samples, sr, loopSamples, {
+    bgmVolume: options.bgmVolume,
+    autoDucking: options.autoDucking,
+    duckingDepth: 0.72,
+  });
+
+  const wavBuffer = encodePcmToWavBuffer(mixed, sr);
+  return {
+    wavBuffer,
+    wavBlob: new Blob([wavBuffer], { type: "audio/wav" }),
+    sampleRate: sr,
+    durationSec: mixed.length / sr,
   };
 }
 

@@ -1,4 +1,5 @@
 import type {
+  BuiltinSfxId,
   DetectedCharacter,
   LanguageCode,
   ShadowingMuteMode,
@@ -37,6 +38,35 @@ const FEMALE_VOICE_POOL: readonly VoiceId[] = [
 
 export const SILENCE_TAG_REGEX =
   /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
+
+export const SFX_TAG_REGEX =
+  /\[(?:(?:tiếng|tieng|âm thanh|am thanh|sfx)\s+)?(mở cửa|mo cua|door\s*open|door|lật sách|lat sach|trang sách|trang sach|page\s*turn|page\s*flip|chuông|chuong|reng chuông|reng chuong|bell|chime|vỗ tay|vo tay|applause|clap)\]/gi;
+
+export const COMBINED_INLINE_EVENT_REGEX = new RegExp(
+  `${SILENCE_TAG_REGEX.source}|${SFX_TAG_REGEX.source}`,
+  "gi"
+);
+
+export const SFX_DURATION_MAP: Record<BuiltinSfxId, { label: string; durationSec: number }> = {
+  door_open: { label: "Tiếng mở cửa", durationSec: 1.05 },
+  page_turn: { label: "Tiếng lật sách", durationSec: 0.72 },
+  bell: { label: "Tiếng chuông", durationSec: 1.45 },
+  applause: { label: "Tiếng vỗ tay", durationSec: 2.1 },
+};
+
+export function resolveBuiltinSfxId(rawKeyword: string): BuiltinSfxId | null {
+  const k = rawKeyword
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (k.includes("mo cua") || k.includes("door")) return "door_open";
+  if (k.includes("lat sach") || k.includes("trang sach") || k.includes("page")) return "page_turn";
+  if (k.includes("chuong") || k.includes("bell") || k.includes("chime")) return "bell";
+  if (k.includes("vo tay") || k.includes("applause") || k.includes("clap")) return "applause";
+  return null;
+}
 
 const FEMALE_HINTS = [
   "nữ", "nu", "female", "giọng nữ", "vai nữ",
@@ -103,6 +133,171 @@ export function detectLanguagesInScript(text: string): LanguageCode[] {
   }
   if (found.size === 0) found.add(detectLanguageFromText(text));
   return Array.from(found);
+}
+
+const COMMON_VI_PLAIN_WORDS = new Set([
+  "anh", "em", "toi", "ban", "minh", "chung", "ta", "ho", "no", "ai", "gi", "nao", "sao", "dau",
+  "khong", "co", "la", "ma", "nhung", "va", "hay", "hoac", "neu", "thi", "vi", "nen", "cho",
+  "den", "di", "ve", "len", "xuong", "ra", "vao", "trong", "ngoai", "tren", "duoi", "sau", "truoc",
+  "nay", "kia", "day", "do", "roi", "nua", "lam", "rat", "qua", "nhieu", "it", "moi", "cu",
+  "nha", "nguoi", "ngay", "dem", "hom", "nay", "mai", "thoi", "gian", "con", "mot", "hai", "ba",
+  "bon", "nam", "sau", "bay", "tam", "chin", "muoi", "tram", "ngan", "lan", "can", "muon", "biet",
+  "nghe", "noi", "doc", "viet", "xem", "nhin", "thay", "yeu", "thuong", "nho", "quen", "buon", "vui",
+  "cua", "voi", "nhu", "the", "cac", "nhung", "tung", "da", "se", "dang", "duoc", "bi", "tai",
+]);
+
+const ENGLISH_ORTHOGRAPHY_HINT =
+  /(?:w|j|z|f|tion|sion|ment|ness|able|ible|ing|ous|ful|less|ght|sh|ch|th|ph|qu|ck|ee|oo|ea|ai|ay|ey|oy|[bcdfghjklmnpqrstvwxz]{3})/i;
+
+export interface MixedLanguageAnalysis {
+  primaryLang: LanguageCode;
+  hasMixed: boolean;
+  embeddedEnglish: string[];
+  embeddedChinese: string[];
+  embeddedVietnamese: string[];
+  pronunciationHint: string;
+}
+
+/**
+ * Detects foreign words/phrases embedded inside a sentence of another language
+ * (e.g. English/Chinese terms inside Vietnamese, or Vietnamese/Chinese inside English)
+ * so Gemini TTS pronounces them in authentic native accent rather than domestic phonetics.
+ */
+export function analyzeMixedLanguageSentence(text: string): MixedLanguageAnalysis {
+  const clean = text.trim();
+  const hasViDiacritics =
+    /[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i.test(clean);
+  const cjkSpans = clean.match(/[\u4e00-\u9fff]+/g) || [];
+  const totalCjkChars = cjkSpans.reduce((s, p) => s + p.length, 0);
+
+  const primaryLang: LanguageCode = hasViDiacritics
+    ? "vi"
+    : totalCjkChars > clean.length * 0.35
+    ? "zh"
+    : "en";
+
+  const embeddedEnglish: string[] = [];
+  const embeddedChinese: string[] = [];
+  const embeddedVietnamese: string[] = [];
+
+  if (primaryLang !== "zh" && cjkSpans.length > 0) {
+    for (const sp of cjkSpans) {
+      if (!embeddedChinese.includes(sp)) embeddedChinese.push(sp);
+    }
+  }
+
+  if (primaryLang === "vi" || primaryLang === "zh") {
+    const asciiWords = clean.match(/\b[A-Za-z][A-Za-z0-9'-]{1,28}\b/g) || [];
+    for (const w of asciiWords) {
+      const lower = w.toLowerCase();
+      if (COMMON_VI_PLAIN_WORDS.has(lower)) continue;
+      const looksEnglish =
+        primaryLang === "zh" ||
+        w.length >= 4 && (ENGLISH_ORTHOGRAPHY_HINT.test(w) || /^[A-Z]{2,}$/.test(w)) ||
+        /\b(ai|app|web|api|ok|ceo|hr|ui|ux|cpu|gpu|ram|pdf|mp3|wav|tts|pro|vip|hot|fit|set|mix)\b/i.test(w);
+      if (looksEnglish && !embeddedEnglish.includes(w)) {
+        embeddedEnglish.push(w);
+      }
+    }
+  }
+
+  if (primaryLang === "en" && hasViDiacritics) {
+    const viWords =
+      clean.match(
+        /\b[A-Za-zÀ-ỹ]*[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ][A-Za-zÀ-ỹ]*\b/gi
+      ) || [];
+    for (const w of viWords) {
+      if (!embeddedVietnamese.includes(w)) embeddedVietnamese.push(w);
+    }
+  }
+
+  const hintParts: string[] = [];
+  if (embeddedEnglish.length > 0) {
+    hintParts.push(`native English accent for: ${embeddedEnglish.slice(0, 4).join(", ")}`);
+  }
+  if (embeddedChinese.length > 0) {
+    hintParts.push(`native Mandarin for: ${embeddedChinese.slice(0, 3).join(", ")}`);
+  }
+  if (embeddedVietnamese.length > 0) {
+    hintParts.push(`native Vietnamese for: ${embeddedVietnamese.slice(0, 4).join(", ")}`);
+  }
+
+  return {
+    primaryLang,
+    hasMixed: hintParts.length > 0,
+    embeddedEnglish,
+    embeddedChinese,
+    embeddedVietnamese,
+    pronunciationHint: hintParts.join("; "),
+  };
+}
+
+/**
+ * Splits ultra-long text cleanly at sentence -> clause -> word boundaries so no turn ever overflows API character limits.
+ */
+export function splitLongTextAtBoundaries(text: string, maxChars: number): string[] {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= maxChars) return trimmed ? [trimmed] : [];
+
+  const sentences = trimmed.match(/[^.!?。！？\n]+[.!?。！？]?/g) || [trimmed];
+  const chunks: string[] = [];
+  let current = "";
+
+  const pushPiece = (piece: string) => {
+    const p = piece.trim();
+    if (!p) return;
+    if (p.length <= maxChars) {
+      if (current.length + p.length + 1 > maxChars && current.length > 0) {
+        chunks.push(current.trim());
+        current = p;
+      } else {
+        current = current ? `${current} ${p}` : p;
+      }
+      return;
+    }
+
+    // Sentence itself > maxChars: flush current and split on clause punctuation
+    if (current.length > 0) {
+      chunks.push(current.trim());
+      current = "";
+    }
+    const clauses = p.match(/[^,;，；:：—]+[,;，；:：—]?/g) || [p];
+    for (const c of clauses) {
+      const tc = c.trim();
+      if (!tc) continue;
+      if (tc.length <= maxChars) {
+        if (current.length + tc.length + 1 > maxChars && current.length > 0) {
+          chunks.push(current.trim());
+          current = tc;
+        } else {
+          current = current ? `${current} ${tc}` : tc;
+        }
+      } else {
+        // Hard fallback by words
+        if (current.length > 0) {
+          chunks.push(current.trim());
+          current = "";
+        }
+        const words = tc.split(/\s+/);
+        for (const w of words) {
+          if (current.length + w.length + 1 > maxChars && current.length > 0) {
+            chunks.push(current.trim());
+            current = w;
+          } else {
+            current = current ? `${current} ${w}` : w;
+          }
+        }
+      }
+    }
+  };
+
+  for (const s of sentences) {
+    pushPiece(s);
+  }
+  if (current.trim()) {
+    chunks.push(current.trim());
+  }
+  return chunks;
 }
 
 export function inferGenderLocal(
@@ -223,6 +418,7 @@ export interface ParsedTurn {
   isNarrator: boolean;
   muted?: boolean;
   postSilenceSec?: number;
+  mixedLanguageHint?: string;
 }
 
 export type TimelineTrackItem =
@@ -230,6 +426,15 @@ export type TimelineTrackItem =
       id: string;
       type: "silence";
       seconds: number;
+      rawTag: string;
+      lineNumber: number;
+    }
+  | {
+      id: string;
+      type: "sfx";
+      sfxId: BuiltinSfxId;
+      label: string;
+      durationSec: number;
       rawTag: string;
       lineNumber: number;
     }
@@ -245,6 +450,13 @@ export type SynthesisBatchPiece =
       type: "silence";
       seconds: number;
       mutedTurn?: ParsedTurn;
+    }
+  | {
+      type: "sfx";
+      sfxId: BuiltinSfxId;
+      label: string;
+      durationSec: number;
+      rawTag: string;
     }
   | {
       type: "speech";
@@ -266,6 +478,7 @@ export interface ParseScriptOptions {
   characterVoiceMap?: Record<string, VoiceId>;
   characterGenderMap?: Record<string, "male" | "female">;
   shadowingMute?: ShadowingMuteMode;
+  autoNativeForeignPronunciation?: boolean;
 }
 
 export function estimateReadingSeconds(text: string): number {
@@ -286,6 +499,8 @@ export interface ParsedScriptStructure {
   charCount: number;
   turnCount: number;
   pauseCount: number;
+  sfxCount: number;
+  mixedLangTurnCount: number;
   totalPauseSec: number;
   maleTurnCount: number;
   femaleTurnCount: number;
@@ -321,6 +536,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     characterVoiceMap = {},
     characterGenderMap = {},
     shadowingMute = "off",
+    autoNativeForeignPronunciation = true,
   } = options;
 
   const rawLines = rawText.split(/\r?\n/);
@@ -338,9 +554,11 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     const trimmed = rawLines[i].trim();
     if (!trimmed) continue;
 
-    const withoutSilence = trimmed.replace(new RegExp(SILENCE_TAG_REGEX.source, "gi"), "").trim();
-    if (detectTitle && withoutSilence) {
-      const titleCheck = detectTitleLine(withoutSilence, nonEmptyIdx, nonEmptyLines);
+    const withoutInlineTags = trimmed
+      .replace(new RegExp(COMBINED_INLINE_EVENT_REGEX.source, "gi"), "")
+      .trim();
+    if (detectTitle && withoutInlineTags) {
+      const titleCheck = detectTitleLine(withoutInlineTags, nonEmptyIdx, nonEmptyLines);
       if (titleCheck.isTitle) {
         expandedLines.push({
           text: `[Tựa đề] ${titleCheck.cleanTitle}`,
@@ -369,18 +587,21 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
 
   let turnCounter = 0;
   let silenceCounter = 0;
+  let sfxCounter = 0;
   let hasTitle = false;
   let detectedTitle = "";
   let maleTurnCount = 0;
   let femaleTurnCount = 0;
   let charCount = 0;
   let pauseCount = 0;
+  let sfxCount = 0;
+  let mixedLangTurnCount = 0;
   let totalPauseSec = 0;
   let estimatedTotalSec = 0;
 
   for (const exp of expandedLines) {
     const line = exp.text;
-    const silenceRegex = new RegExp(SILENCE_TAG_REGEX.source, "gi");
+    const inlineEventRegex = new RegExp(COMBINED_INLINE_EVENT_REGEX.source, "gi");
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
@@ -510,6 +731,13 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
         ((shadowingMute === "mute_male" && gender === "male") ||
           (shadowingMute === "mute_female" && gender === "female"));
 
+      const mixedAnalysis = autoNativeForeignPronunciation
+        ? analyzeMixedLanguageSentence(cleanText)
+        : null;
+      if (mixedAnalysis?.hasMixed) {
+        mixedLangTurnCount++;
+      }
+
       const estSec = estimateReadingSeconds(cleanText);
       const turn: ParsedTurn = {
         id: `turn-${++turnCounter}`,
@@ -523,6 +751,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
         isTitle,
         isNarrator,
         muted,
+        ...(mixedAnalysis?.hasMixed ? { mixedLanguageHint: mixedAnalysis.pronunciationHint } : {}),
       };
 
       tracks.push({
@@ -538,22 +767,42 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       else maleTurnCount++;
     };
 
-    while ((match = silenceRegex.exec(line)) !== null) {
+    while ((match = inlineEventRegex.exec(line)) !== null) {
       const before = line.slice(lastIndex, match.index);
       processSpokenFragment(before);
 
-      const rawSec = parseFloat(match[1].replace(",", "."));
-      const clampedSec = Math.min(60, Math.max(0.2, Number.isFinite(rawSec) ? rawSec : 2));
-      tracks.push({
-        id: `silence-${++silenceCounter}`,
-        type: "silence",
-        seconds: clampedSec,
-        rawTag: match[0],
-        lineNumber: exp.lineNumber,
-      });
-      pauseCount += 1;
-      totalPauseSec += clampedSec;
-      estimatedTotalSec += clampedSec;
+      if (match[1] !== undefined) {
+        // Silence tag
+        const rawSec = parseFloat(match[1].replace(",", "."));
+        const clampedSec = Math.min(60, Math.max(0.2, Number.isFinite(rawSec) ? rawSec : 2));
+        tracks.push({
+          id: `silence-${++silenceCounter}`,
+          type: "silence",
+          seconds: clampedSec,
+          rawTag: match[0],
+          lineNumber: exp.lineNumber,
+        });
+        pauseCount += 1;
+        totalPauseSec += clampedSec;
+        estimatedTotalSec += clampedSec;
+      } else if (match[2] !== undefined) {
+        // Built-in 0-Token SFX tag
+        const sfxId = resolveBuiltinSfxId(match[2]);
+        if (sfxId) {
+          const meta = SFX_DURATION_MAP[sfxId];
+          tracks.push({
+            id: `sfx-${++sfxCounter}`,
+            type: "sfx",
+            sfxId,
+            label: meta.label,
+            durationSec: meta.durationSec,
+            rawTag: match[0],
+            lineNumber: exp.lineNumber,
+          });
+          sfxCount += 1;
+          estimatedTotalSec += meta.durationSec;
+        }
+      }
 
       lastIndex = match.index + match[0].length;
     }
@@ -617,7 +866,7 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
   // - Attaches mid-batch [Nghỉ Xs] pauses onto the preceding turn so pauses NEVER force extra API calls!
   // - Never merges turns of DIFFERENT character names (or separated by a pause) together
   // - Splits batches > 1100 chars so every Vercel response stays safely below the 4.5MB payload ceiling!
-  const MAX_CHARS_PER_CALL = 1100;
+  const MAX_CHARS_PER_CALL = 1050;
   const batchPieces: SynthesisBatchPiece[] = [];
 
   let activeTurns: ParsedTurn[] = [];
@@ -674,6 +923,18 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       continue;
     }
 
+    if (item.type === "sfx") {
+      flushSpeechBatch();
+      batchPieces.push({
+        type: "sfx",
+        sfxId: item.sfxId,
+        label: item.label,
+        durationSec: item.durationSec,
+        rawTag: item.rawTag,
+      });
+      continue;
+    }
+
     const turn = item.turn;
     // Shadowing mute: skip API synthesis completely (saves tokens!) & splice exact silence!
     if (turn.muted) {
@@ -691,30 +952,14 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
       flushSpeechBatch();
     }
 
-    // Split a single ultra-long turn (> MAX_CHARS_PER_CALL) cleanly at sentence boundaries
+    // Split a single ultra-long turn (> MAX_CHARS_PER_CALL) cleanly at sentence/clause/word boundaries
     if (turn.cleanText.length > MAX_CHARS_PER_CALL) {
       flushSpeechBatch();
-      const sentences = turn.cleanText.match(/[^.!?。！？\n]+[.!?。！？]?/g) || [turn.cleanText];
-      let chunk = "";
-      for (const s of sentences) {
-        const ts = s.trim();
-        if (!ts) continue;
-        if (chunk.length + ts.length + 1 > MAX_CHARS_PER_CALL && chunk.length > 0) {
-          batchPieces.push({
-            type: "speech",
-            turns: [{ ...turn, cleanText: chunk.trim() }],
-            distinctVoices: [effectiveVoice],
-            primaryVoice: effectiveVoice,
-          });
-          chunk = ts;
-        } else {
-          chunk = chunk ? `${chunk} ${ts}` : ts;
-        }
-      }
-      if (chunk.trim()) {
+      const splitChunks = splitLongTextAtBoundaries(turn.cleanText, MAX_CHARS_PER_CALL);
+      for (const sc of splitChunks) {
         batchPieces.push({
           type: "speech",
-          turns: [{ ...turn, cleanText: chunk.trim() }],
+          turns: [{ ...turn, cleanText: sc }],
           distinctVoices: [effectiveVoice],
           primaryVoice: effectiveVoice,
         });
@@ -742,6 +987,9 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
             : ". "
           : " ";
       prevTurn.cleanText = `${prevTrimmed}${joinSep}${turn.cleanText}`;
+      if (turn.mixedLanguageHint && !prevTurn.mixedLanguageHint) {
+        prevTurn.mixedLanguageHint = turn.mixedLanguageHint;
+      }
     } else {
       activeTurns.push({ ...turn, voiceName: effectiveVoice });
       if (!activeVoices.includes(effectiveVoice)) {
@@ -763,6 +1011,8 @@ export function parseScriptUnified(rawText: string, options: ParseScriptOptions)
     charCount,
     turnCount: turnCounter,
     pauseCount,
+    sfxCount,
+    mixedLangTurnCount,
     totalPauseSec: Math.round(totalPauseSec * 10) / 10,
     maleTurnCount,
     femaleTurnCount,

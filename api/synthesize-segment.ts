@@ -33,6 +33,7 @@ interface ParsedTurnPayload {
   isTitle?: boolean;
   isNarrator?: boolean;
   postSilenceSec?: number;
+  mixedLanguageHint?: string;
 }
 
 interface SpeechBatchPayload {
@@ -310,8 +311,9 @@ function buildCompactTurnStyle(turn: ParsedTurnPayload, baseStyle: string): stri
   const parts: string[] = [];
   if (turn.isTitle) parts.push("Clear title announcement");
   if (turn.emotionHint) parts.push(String(turn.emotionHint).slice(0, 24));
+  if (turn.mixedLanguageHint) parts.push(String(turn.mixedLanguageHint).slice(0, 56));
   if (baseStyle) parts.push(baseStyle);
-  return parts.join(", ").slice(0, 76) || "Natural expressive";
+  return parts.join(", ").slice(0, 120) || "Natural expressive";
 }
 
 /**
@@ -1167,6 +1169,9 @@ export default async function handler(req: any, res: any) {
             typeof t.postSilenceSec === "number" && t.postSilenceSec > 0
               ? Math.min(60, Math.round(t.postSilenceSec * 10) / 10)
               : undefined,
+          ...(typeof t.mixedLanguageHint === "string" && t.mixedLanguageHint.trim()
+            ? { mixedLanguageHint: t.mixedLanguageHint.trim().slice(0, 80) }
+            : {}),
         }));
 
       if (sanitizedTurns.length === 0) {
@@ -1189,7 +1194,7 @@ export default async function handler(req: any, res: any) {
       const turnsSig = sanitizedTurns
         .map(
           (t) =>
-            `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}:${t.emotionHint || ""}:${t.cleanText}`
+            `${t.voiceName}:${t.isTitle ? 1 : 0}:${t.postSilenceSec && t.postSilenceSec > 0 ? 1 : 0}:${t.emotionHint || ""}:${t.mixedLanguageHint || ""}:${t.cleanText}`
         )
         .join("||");
       cacheKey = `batch|${safeMode}|${chosenSingle}|${compactStyle}|${turnsSig}`;
