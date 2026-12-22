@@ -73,6 +73,7 @@ export interface SubtitleCue {
   speakerName: string;
   characterKey: string;
   gender: "male" | "female";
+  voiceName?: VoiceId;
   text: string;
   startSec: number; // Base timing at 1.0x speed
   endSec: number;   // Base timing at 1.0x speed

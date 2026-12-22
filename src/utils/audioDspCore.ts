@@ -75,12 +75,20 @@ export function isCueMutedForMode(
   return false;
 }
 
+interface VoiceAcousticSignature {
+  medianF0: number | null;
+  meanHf: number | null;
+  voicedCount: number;
+}
+
 interface SilenceValley {
   startSample: number;
   endSample: number;
   centerSample: number;
   durationSec: number;
   minRms: number;
+  leftSig: VoiceAcousticSignature | null;
+  rightSig: VoiceAcousticSignature | null;
 }
 
 export interface SegmentedChunkPiece {
@@ -88,9 +96,177 @@ export interface SegmentedChunkPiece {
   samples: Int16Array;
 }
 
+export function computeLinguisticTurnWeight(turn: {
+  text: string;
+  isTitle?: boolean;
+  gender?: "male" | "female";
+}): number {
+  const txt = (turn.text || "").trim();
+  if (!txt) return 4;
+
+  const cjkMatches = txt.match(/[\u4e00-\u9fff]/g);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+
+  const nonCjkText = txt.replace(/[\u4e00-\u9fff]/g, " ").trim();
+  const words = nonCjkText ? nonCjkText.split(/\s+/).filter(Boolean) : [];
+  const nonCjkCharCount = nonCjkText.replace(/\s+/g, "").length;
+
+  // Count internal pauses (commas/colons/semicolons + mid-turn sentence endings)
+  const internalCommas = (txt.match(/[,;、，；：]/g) || []).length;
+  const bodyWithoutLastChar = txt.length > 1 ? txt.slice(0, -1) : "";
+  const internalSentences = (bodyWithoutLastChar.match(/[.!?。！？…]/g) || []).length;
+
+  let units =
+    cjkCount * 2.2 +
+    words.length * 1.45 +
+    nonCjkCharCount * 0.24 +
+    internalCommas * 1.4 +
+    internalSentences * 2.9;
+
+  if (turn.isTitle) {
+    units = units * 1.15 + 2.5;
+  }
+  if (turn.gender === "male") {
+    units *= 1.05;
+  } else if (turn.gender === "female") {
+    units *= 0.96;
+  }
+  return Math.max(4, units);
+}
+
+function computeMedian(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+function extractVoiceSignature(
+  samples: Int16Array,
+  sampleRate: number,
+  anchorSample: number,
+  direction: -1 | 1,
+  minVoicedRms: number
+): VoiceAcousticSignature {
+  const win = Math.max(64, Math.floor(sampleRate * 0.025)); // 25ms
+  const hop = Math.max(32, Math.floor(sampleRate * 0.0125)); // 12.5ms
+  const maxScanSamples = Math.floor(sampleRate * 1.2);
+  const minLag = Math.max(4, Math.floor(sampleRate / 330));
+  const maxLag = Math.min(win - 8, Math.floor(sampleRate / 68));
+
+  const f0Samples: number[] = [];
+  const hfValues: number[] = [];
+  let silentStreak = 0;
+
+  for (let offset = 0; offset + win <= maxScanSamples; offset += hop) {
+    const start =
+      direction === -1
+        ? anchorSample - offset - win
+        : anchorSample + offset;
+    if (start < 0 || start + win > samples.length) break;
+
+    let sumSq = 0;
+    let diffSq = 0;
+    let prev = samples[start] / 32768;
+    sumSq += prev * prev;
+
+    for (let i = start + 1; i < start + win; i++) {
+      const cur = samples[i] / 32768;
+      sumSq += cur * cur;
+      const d = cur - prev;
+      diffSq += d * d;
+      prev = cur;
+    }
+
+    const rms = Math.sqrt(sumSq / win);
+    if (rms < minVoicedRms) {
+      if (hfValues.length >= 6) {
+        silentStreak++;
+        if (silentStreak >= 24) break; // >300ms pause => stop before bleeding into earlier turn
+      }
+      continue;
+    }
+    silentStreak = 0;
+
+    if (sumSq > 1e-8) {
+      hfValues.push(diffSq / sumSq);
+    }
+
+    // Coarse-step normalized autocorrelation for F0 (male ~90-155Hz vs female ~175-270Hz)
+    if (maxLag > minLag + 4) {
+      let r0 = 0;
+      const nCompare = win - maxLag;
+      for (let i = 0; i < nCompare; i += 2) {
+        const v = samples[start + i] / 32768;
+        r0 += v * v;
+      }
+      if (r0 > 1e-8) {
+        let bestLag = -1;
+        let bestCorr = 0;
+        for (let lag = minLag; lag <= maxLag; lag += 2) {
+          let r = 0;
+          let rLag = 0;
+          for (let i = 0; i < nCompare; i += 2) {
+            const a = samples[start + i] / 32768;
+            const b = samples[start + i + lag] / 32768;
+            r += a * b;
+            rLag += b * b;
+          }
+          const denom = Math.sqrt(r0 * rLag);
+          const normCorr = denom > 1e-8 ? r / denom : 0;
+          if (normCorr > bestCorr) {
+            bestCorr = normCorr;
+            bestLag = lag;
+          }
+        }
+        if (bestLag > 0 && bestCorr >= 0.45) {
+          f0Samples.push(sampleRate / bestLag);
+        }
+      }
+    }
+  }
+
+  return {
+    medianF0: computeMedian(f0Samples),
+    meanHf:
+      hfValues.length > 0
+        ? hfValues.reduce((a, b) => a + b, 0) / hfValues.length
+        : null,
+    voicedCount: hfValues.length,
+  };
+}
+
+function computeSpeakerShiftMetrics(
+  left: VoiceAcousticSignature | null,
+  right: VoiceAcousticSignature | null
+): { shiftScore: number; f0OctaveDiff: number | null } {
+  if (!left || !right || left.voicedCount < 3 || right.voicedCount < 3) {
+    return { shiftScore: 0, f0OctaveDiff: null };
+  }
+
+  let f0OctaveDiff: number | null = null;
+  let score = 0;
+
+  if (left.medianF0 && right.medianF0 && left.medianF0 > 0 && right.medianF0 > 0) {
+    f0OctaveDiff = Math.abs(Math.log2(right.medianF0 / left.medianF0));
+    score += Math.min(1.25, f0OctaveDiff * 1.45);
+  }
+
+  if (left.meanHf !== null && right.meanHf !== null) {
+    const hfLogDiff = Math.abs(
+      Math.log((right.meanHf + 0.012) / (left.meanHf + 0.012))
+    );
+    score += Math.min(0.65, hfLogDiff * 0.4);
+  }
+
+  return { shiftScore: score, f0OctaveDiff };
+}
+
 /**
- * Finds the optimal monotonic turn boundaries in a speech PCM buffer using
- * short-time RMS silence-valley detection + dynamic programming alignment.
+ * Finds the optimal monotonic turn boundaries in a speech PCM buffer using:
+ * 1) Adaptive short-time RMS valley extraction with breath-bridge merging & silent-core centering
+ * 2) Tiered valley preference (separating >=220ms/450ms pauses from micro consonant dips)
+ * 3) Voice F0 + spectral speaker-shift acoustics across boundaries
+ * 4) Soft Huber distance + linguistic duration prior in monotonic DP alignment
  */
 export function snapCueBoundariesToPcm(
   samples: Int16Array,
@@ -111,11 +287,29 @@ export function snapCueBoundariesToPcm(
     trailingPadGap > 0.03 && trailingPadGap <= 0.45 ? cueSpan : totalSec;
   const timeScale = effectiveSpeechSpanSec / cueSpan;
 
-  const estSamples: number[] = [];
+  const cueEstSamples: number[] = [];
   for (let b = 0; b < boundaryCount; b++) {
     const relSec = Math.max(0, cues[b + 1].startSec - firstCueStart) * timeScale;
     const sampleIdx = Math.round(Math.min(totalSec, relSec) * sampleRate);
-    estSamples.push(Math.max(0, Math.min(samples.length, sampleIdx)));
+    cueEstSamples.push(Math.max(0, Math.min(samples.length, sampleIdx)));
+  }
+
+  // Linguistic fallback timing model (accounts for fixed ~0.9s inter-part Gemini silence gaps)
+  const fixedGapSec = Math.min(0.95, (effectiveSpeechSpanSec * 0.42) / Math.max(1, boundaryCount));
+  const pureSpeechBudgetSec = Math.max(
+    effectiveSpeechSpanSec * 0.35,
+    effectiveSpeechSpanSec - boundaryCount * fixedGapSec
+  );
+  const lingWeights = cues.map((c) => computeLinguisticTurnWeight(c));
+  const totalLingWeight = lingWeights.reduce((a, b) => a + b, 0) || 1;
+  const lingEstSamples: number[] = [];
+  let lingCursorSec = 0;
+  for (let b = 0; b < boundaryCount; b++) {
+    lingCursorSec += (lingWeights[b] / totalLingWeight) * pureSpeechBudgetSec + fixedGapSec * 0.5;
+    lingEstSamples.push(
+      Math.max(0, Math.min(samples.length, Math.round(lingCursorSec * sampleRate)))
+    );
+    lingCursorSec += fixedGapSec * 0.5;
   }
 
   // Step 1: Compute short-time RMS envelope (20ms window, 10ms hop)
@@ -134,57 +328,154 @@ export function snapCueBoundariesToPcm(
     rmsArr[f] = Math.sqrt(sumSq / win);
   }
 
-  // Adaptive quiet threshold based on the chunk's own noise floor
-  const sortedRms = Array.from(rmsArr).sort((a, b) => a - b);
-  const p20 = sortedRms[Math.floor(sortedRms.length * 0.2)] || 0;
-  const p50 = sortedRms[Math.floor(sortedRms.length * 0.5)] || 0.02;
-  const quietThreshold = Math.min(
-    Math.max(0.014, p50 * 0.36),
-    Math.max(0.01, p20 * 3.0)
-  );
-
-  // Step 2: Extract real pause valleys (>= 40ms quiet runs)
-  const valleys: SilenceValley[] = [];
-  const minRunFrames = 4; // 40ms
-  let runStart = -1;
-  let runMinRms = Infinity;
-
+  const voicedRmsList: number[] = [];
   for (let f = 0; f < frameCount; f++) {
-    const r = rmsArr[f];
-    if (r <= quietThreshold) {
-      if (runStart === -1) {
-        runStart = f;
-        runMinRms = r;
-      } else if (r < runMinRms) {
-        runMinRms = r;
-      }
+    if (rmsArr[f] > 0.005) voicedRmsList.push(rmsArr[f]);
+  }
+  voicedRmsList.sort((a, b) => a - b);
+  const p50Voiced =
+    voicedRmsList.length > 0
+      ? voicedRmsList[Math.floor(voicedRmsList.length * 0.5)]
+      : 0.04;
+  const quietThreshold = Math.max(0.007, Math.min(0.022, p50Voiced * 0.23));
+  const minVoicedRms = Math.max(0.012, p50Voiced * 0.36);
+
+  // Step 2: Extract raw quiet runs (>= 30ms), merge micro breath glitches (<= 30ms),
+  // and compute quietest inner-core centers.
+  interface RawRun {
+    startFrame: number;
+    endFrame: number;
+  }
+  const rawRuns: RawRun[] = [];
+  let runStart = -1;
+  for (let f = 0; f < frameCount; f++) {
+    if (rmsArr[f] <= quietThreshold) {
+      if (runStart === -1) runStart = f;
     } else if (runStart !== -1) {
-      const runLen = f - runStart;
-      if (runStart > 4 && f < frameCount - 4 && runLen >= minRunFrames) {
-        const startSample = runStart * hop;
-        const endSample = Math.min(samples.length, f * hop + win);
-        valleys.push({
-          startSample,
-          endSample,
-          centerSample: Math.floor((startSample + endSample) / 2),
-          durationSec: (endSample - startSample) / sampleRate,
-          minRms: runMinRms,
-        });
+      if (f - runStart >= 3) {
+        rawRuns.push({ startFrame: runStart, endFrame: f });
       }
       runStart = -1;
-      runMinRms = Infinity;
+    }
+  }
+  if (runStart !== -1 && frameCount - runStart >= 3) {
+    rawRuns.push({ startFrame: runStart, endFrame: frameCount });
+  }
+
+  const mergedRuns: RawRun[] = [];
+  for (const run of rawRuns) {
+    const prev = mergedRuns[mergedRuns.length - 1];
+    if (prev && run.startFrame - prev.endFrame <= 3) {
+      let bridgeMax = 0;
+      for (let f = prev.endFrame; f < run.startFrame; f++) {
+        if (rmsArr[f] > bridgeMax) bridgeMax = rmsArr[f];
+      }
+      if (bridgeMax < quietThreshold * 2.2) {
+        prev.endFrame = run.endFrame;
+        continue;
+      }
+    }
+    mergedRuns.push({ ...run });
+  }
+
+  const edgeMarginFrames = Math.min(Math.floor(frameCount * 0.08), 22); // ~220ms edge guard
+  const allValleys: SilenceValley[] = [];
+
+  for (const run of mergedRuns) {
+    if (run.startFrame <= edgeMarginFrames || run.endFrame >= frameCount - edgeMarginFrames) {
+      continue;
+    }
+    let minRms = Infinity;
+    for (let f = run.startFrame; f < run.endFrame; f++) {
+      if (rmsArr[f] < minRms) minRms = rmsArr[f];
+    }
+
+    // Find quietest inner core inside the valley so we never cut on a trailing fade tail
+    const coreThresh = Math.min(quietThreshold, minRms * 2.4 + 0.0015);
+    let coreSum = 0;
+    let coreCount = 0;
+    for (let f = run.startFrame; f < run.endFrame; f++) {
+      if (rmsArr[f] <= coreThresh) {
+        coreSum += f;
+        coreCount++;
+      }
+    }
+    const coreMidFrame =
+      coreCount > 0 ? coreSum / coreCount : (run.startFrame + run.endFrame) / 2;
+
+    const startSample = run.startFrame * hop;
+    const endSample = Math.min(samples.length, run.endFrame * hop + win);
+    const rawCenter = Math.round(coreMidFrame * hop + win * 0.5);
+    const innerPad = Math.min(
+      Math.floor((endSample - startSample) * 0.25),
+      Math.floor(sampleRate * 0.02)
+    );
+    const centerSample = Math.max(
+      startSample + innerPad,
+      Math.min(endSample - innerPad, rawCenter)
+    );
+
+    allValleys.push({
+      startSample,
+      endSample,
+      centerSample,
+      durationSec: (endSample - startSample) / sampleRate,
+      minRms,
+      leftSig: null,
+      rightSig: null,
+    });
+  }
+
+  // Tiered filtering: eliminate <120ms consonant dips unless the audio truly lacks longer pauses
+  let valleys = allValleys.filter((v) => v.durationSec >= 0.12);
+  if (valleys.length < boundaryCount) {
+    valleys = allValleys.filter((v) => v.durationSec >= 0.04);
+  }
+
+  // Check if incoming cues ALREADY sit cleanly inside true valleys (e.g. pre-snapped by server API)
+  let alignedCueHits = 0;
+  for (let b = 0; b < boundaryCount; b++) {
+    const est = cueEstSamples[b];
+    const hasNearbyValley = valleys.some(
+      (v) => v.durationSec >= 0.22 && Math.abs(v.centerSample - est) <= sampleRate * 0.16
+    );
+    if (hasNearbyValley) alignedCueHits++;
+  }
+  const cuesPreAligned = alignedCueHits >= Math.ceil(boundaryCount * 0.65);
+
+  const estSamples: number[] = [];
+  for (let b = 0; b < boundaryCount; b++) {
+    estSamples.push(
+      cuesPreAligned
+        ? cueEstSamples[b]
+        : Math.round(cueEstSamples[b] * 0.35 + lingEstSamples[b] * 0.65)
+    );
+  }
+
+  // Compute speaker acoustic signatures lazily only on candidate valleys
+  const needsSpeakerAcoustics = cues.some(
+    (c, idx) =>
+      idx < cues.length - 1 &&
+      (c.gender !== cues[idx + 1].gender ||
+        (c.voiceName && cues[idx + 1].voiceName && c.voiceName !== cues[idx + 1].voiceName) ||
+        c.characterKey !== cues[idx + 1].characterKey)
+  );
+  if (needsSpeakerAcoustics) {
+    for (const val of valleys) {
+      if (val.durationSec >= 0.12) {
+        val.leftSig = extractVoiceSignature(samples, sampleRate, val.startSample, -1, minVoicedRms);
+        val.rightSig = extractVoiceSignature(samples, sampleRate, val.endSample, 1, minVoicedRms);
+      }
     }
   }
 
-  // Step 3: Monotonic DP alignment from proportional cue boundaries to actual silence valleys
   const snappedBoundaries = new Array<number>(boundaryCount);
-  const maxTurnDriftSec = Math.max(
-    1.2,
-    Math.min(4.0, (effectiveSpeechSpanSec / Math.max(2, cues.length)) * 1.1)
-  );
+  const maxTurnDriftSec = cuesPreAligned
+    ? Math.max(1.6, effectiveSpeechSpanSec * 0.18)
+    : Math.max(2.6, Math.min(7.5, effectiveSpeechSpanSec * 0.36));
 
   const findLocalQuietDip = (est: number, minBound: number, maxBound: number): number => {
-    const radius = Math.floor(sampleRate * 0.75);
+    const radius = Math.floor(sampleRate * 0.85);
     const searchStart = Math.max(minBound, est - radius);
     const searchEnd = Math.min(maxBound, est + radius);
     const fStart = Math.max(0, Math.floor(searchStart / hop));
@@ -194,7 +485,7 @@ export function snapCueBoundariesToPcm(
 
     for (let f = fStart; f <= fEnd; f++) {
       const distSec = Math.abs(f * hop - est) / sampleRate;
-      const cost = rmsArr[f] * 3.2 + distSec * 0.07;
+      const cost = rmsArr[f] * 3.5 + distSec * 0.06;
       if (cost < bestCost) {
         bestCost = cost;
         bestFrame = f;
@@ -214,12 +505,62 @@ export function snapCueBoundariesToPcm(
       const est = estSamples[b];
       const val = valleys[v];
       const distSec = Math.abs(val.centerSample - est) / sampleRate;
-      if (distSec > maxTurnDriftSec) {
-        return distSec * distSec * 4.5 + 12.0;
+
+      // Soft Huber-style timing distance penalty (never lets an off-estimate trap on a micro-comma)
+      const driftRatio = cuesPreAligned ? 1.15 : 0.45;
+      let distCost: number;
+      if (distSec <= 1.5) {
+        distCost = distSec * driftRatio;
+      } else if (distSec <= maxTurnDriftSec) {
+        distCost = 1.5 * driftRatio + (distSec - 1.5) * (cuesPreAligned ? 2.2 : 0.95);
+      } else {
+        distCost =
+          1.5 * driftRatio +
+          (maxTurnDriftSec - 1.5) * (cuesPreAligned ? 2.2 : 0.95) +
+          (distSec - maxTurnDriftSec) * 3.8;
       }
-      const pauseBonus = Math.min(0.45, val.durationSec) * 2.2;
-      const depthPenalty = val.minRms * 12.0;
-      return distSec * distSec * 1.15 + depthPenalty - pauseBonus;
+
+      // Strong tiered duration bonus favoring true >=450ms / >=800ms inter-turn pauses
+      let durTerm = 0;
+      if (val.durationSec < 0.22) {
+        durTerm = 1.9;
+      } else if (val.durationSec < 0.45) {
+        durTerm = -(val.durationSec * 2.4);
+      } else if (val.durationSec < 0.8) {
+        durTerm = -(val.durationSec * 4.4 + 1.5);
+      } else {
+        durTerm = -(Math.min(1.6, val.durationSec) * 5.2 + 3.2);
+      }
+
+      // Extra reward on boundaries that carry an explicit [Nghỉ Xs] pause hint
+      if ((cues[b].postSilenceSec || 0) > 0 && val.durationSec >= 0.65) {
+        durTerm -= 1.4;
+      }
+
+      const depthPenalty = val.minRms * 15.0;
+
+      // Speaker-change acoustic scoring
+      let speakerTerm = 0;
+      const curCue = cues[b];
+      const nextCue = cues[b + 1];
+      const genderChanged = curCue.gender !== nextCue.gender;
+      const voiceChanged =
+        Boolean(curCue.voiceName && nextCue.voiceName && curCue.voiceName !== nextCue.voiceName) ||
+        curCue.characterKey !== nextCue.characterKey;
+
+      if (genderChanged || voiceChanged) {
+        const { shiftScore, f0OctaveDiff } = computeSpeakerShiftMetrics(val.leftSig, val.rightSig);
+        if (genderChanged) {
+          speakerTerm -= shiftScore * 3.8;
+          if (f0OctaveDiff !== null && f0OctaveDiff < 0.22) {
+            speakerTerm += 2.4; // Strong evidence this valley is intra-speaker, not a gender switch
+          }
+        } else {
+          speakerTerm -= shiftScore * 1.25;
+        }
+      }
+
+      return distCost + depthPenalty + durTerm + speakerTerm;
     };
 
     for (let v = 0; v <= V - B; v++) {
@@ -233,7 +574,7 @@ export function snapCueBoundariesToPcm(
         let bestScore = INF;
         for (let pv = b - 1; pv < v; pv++) {
           if (dp[b - 1][pv] >= INF * 0.5) continue;
-          if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.25) continue;
+          if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.22) continue;
           const candidate = dp[b - 1][pv] + unary;
           if (candidate < bestScore) {
             bestScore = candidate;
@@ -275,12 +616,14 @@ export function snapCueBoundariesToPcm(
     );
     const est = Math.max(minPos, Math.min(maxPos, estSamples[b]));
     let matched = -1;
-    let bestDist = Math.floor(sampleRate * 0.85);
+    let bestScore = Infinity;
     for (const val of valleys) {
       if (val.centerSample < minPos || val.centerSample > maxPos) continue;
-      const d = Math.abs(val.centerSample - est);
-      if (d < bestDist) {
-        bestDist = d;
+      const distSec = Math.abs(val.centerSample - est) / sampleRate;
+      if (distSec > 3.5) continue;
+      const score = distSec - Math.min(1.5, val.durationSec) * 2.5;
+      if (score < bestScore) {
+        bestScore = score;
         matched = val.centerSample;
       }
     }

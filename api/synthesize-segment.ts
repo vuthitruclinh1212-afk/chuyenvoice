@@ -56,6 +56,7 @@ interface SubtitleCuePayload {
   speakerName: string;
   characterKey: string;
   gender: "male" | "female";
+  voiceName?: VoiceId;
   text: string;
   startSec: number;
   endSec: number;
@@ -309,8 +310,9 @@ function buildCompactTurnStyle(turn: ParsedTurnPayload, baseStyle: string): stri
   const parts: string[] = [];
   if (turn.isTitle) parts.push("Clear title announcement");
   if (turn.emotionHint) parts.push(String(turn.emotionHint).slice(0, 24));
+  if (turn.postSilenceSec && turn.postSilenceSec > 0) parts.push("pause clearly at end");
   if (baseStyle) parts.push(baseStyle);
-  return parts.join(", ").slice(0, 56) || "Natural expressive";
+  return parts.join(", ").slice(0, 76) || "Natural expressive";
 }
 
 /**
@@ -562,25 +564,435 @@ async function synthesizeSpeechPiece(
   return extractedAudio;
 }
 
+function pcmBufferToInt16Array(pcm: Buffer): Int16Array {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (pcm.byteOffset % 2 === 0) {
+    return new Int16Array(pcm.buffer, pcm.byteOffset, sampleCount);
+  }
+  const out = new Int16Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    out[i] = pcm.readInt16LE(i * 2);
+  }
+  return out;
+}
+
+function computeServerTurnWeight(turn: ParsedTurnPayload): number {
+  const txt = (turn.cleanText || "").trim();
+  if (!txt) return 4;
+
+  const cjkMatches = txt.match(/[\u4e00-\u9fff]/g);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const nonCjkText = txt.replace(/[\u4e00-\u9fff]/g, " ").trim();
+  const words = nonCjkText ? nonCjkText.split(/\s+/).filter(Boolean) : [];
+  const nonCjkCharCount = nonCjkText.replace(/\s+/g, "").length;
+
+  const internalCommas = (txt.match(/[,;、，；：]/g) || []).length;
+  const bodyWithoutLastChar = txt.length > 1 ? txt.slice(0, -1) : "";
+  const internalSentences = (bodyWithoutLastChar.match(/[.!?。！？…]/g) || []).length;
+
+  let units =
+    cjkCount * 2.2 +
+    words.length * 1.45 +
+    nonCjkCharCount * 0.24 +
+    internalCommas * 1.4 +
+    internalSentences * 2.9;
+
+  if (turn.isTitle) units = units * 1.15 + 2.5;
+  if (turn.gender === "male") units *= 1.05;
+  else if (turn.gender === "female") units *= 0.96;
+  return Math.max(4, units);
+}
+
+interface ServerVoiceSig {
+  medianF0: number | null;
+  meanHf: number | null;
+  voicedCount: number;
+}
+
+function extractServerVoiceSig(
+  samples: Int16Array,
+  sampleRate: number,
+  anchorSample: number,
+  direction: -1 | 1,
+  minVoicedRms: number
+): ServerVoiceSig {
+  const win = Math.max(64, Math.floor(sampleRate * 0.025));
+  const hop = Math.max(32, Math.floor(sampleRate * 0.0125));
+  const maxScan = Math.floor(sampleRate * 1.2);
+  const minLag = Math.max(4, Math.floor(sampleRate / 330));
+  const maxLag = Math.min(win - 8, Math.floor(sampleRate / 68));
+
+  const f0s: number[] = [];
+  const hfs: number[] = [];
+  let silentStreak = 0;
+
+  for (let offset = 0; offset + win <= maxScan; offset += hop) {
+    const start = direction === -1 ? anchorSample - offset - win : anchorSample + offset;
+    if (start < 0 || start + win > samples.length) break;
+
+    let sumSq = 0;
+    let diffSq = 0;
+    let prev = samples[start] / 32768;
+    sumSq += prev * prev;
+
+    for (let i = start + 1; i < start + win; i++) {
+      const cur = samples[i] / 32768;
+      sumSq += cur * cur;
+      const d = cur - prev;
+      diffSq += d * d;
+      prev = cur;
+    }
+
+    const rms = Math.sqrt(sumSq / win);
+    if (rms < minVoicedRms) {
+      if (hfs.length >= 6) {
+        silentStreak++;
+        if (silentStreak >= 24) break;
+      }
+      continue;
+    }
+    silentStreak = 0;
+    if (sumSq > 1e-8) hfs.push(diffSq / sumSq);
+
+    if (maxLag > minLag + 4) {
+      let r0 = 0;
+      const nCompare = win - maxLag;
+      for (let i = 0; i < nCompare; i += 2) {
+        const v = samples[start + i] / 32768;
+        r0 += v * v;
+      }
+      if (r0 > 1e-8) {
+        let bestLag = -1;
+        let bestCorr = 0;
+        for (let lag = minLag; lag <= maxLag; lag += 2) {
+          let r = 0;
+          let rLag = 0;
+          for (let i = 0; i < nCompare; i += 2) {
+            const a = samples[start + i] / 32768;
+            const b = samples[start + i + lag] / 32768;
+            r += a * b;
+            rLag += b * b;
+          }
+          const denom = Math.sqrt(r0 * rLag);
+          const corr = denom > 1e-8 ? r / denom : 0;
+          if (corr > bestCorr) {
+            bestCorr = corr;
+            bestLag = lag;
+          }
+        }
+        if (bestLag > 0 && bestCorr >= 0.45) {
+          f0s.push(sampleRate / bestLag);
+        }
+      }
+    }
+  }
+
+  f0s.sort((a, b) => a - b);
+  return {
+    medianF0: f0s.length > 0 ? f0s[Math.floor(f0s.length / 2)] : null,
+    meanHf: hfs.length > 0 ? hfs.reduce((a, b) => a + b, 0) / hfs.length : null,
+    voicedCount: hfs.length,
+  };
+}
+
+function alignTurnsToPcmBoundaries(
+  pcm: Buffer,
+  sampleRate: number,
+  turns: ParsedTurnPayload[]
+): number[] {
+  const boundaryCount = Math.max(0, turns.length - 1);
+  if (boundaryCount === 0) return [];
+
+  const samples = pcmBufferToInt16Array(pcm);
+  const totalSec = samples.length / sampleRate;
+  if (samples.length === 0 || totalSec <= 0.1) {
+    return Array.from({ length: boundaryCount }, (_, b) => ((b + 1) / turns.length) * totalSec);
+  }
+
+  const fixedGapSec = Math.min(0.95, (totalSec * 0.42) / Math.max(1, boundaryCount));
+  const pureSpeechBudgetSec = Math.max(totalSec * 0.35, totalSec - boundaryCount * fixedGapSec);
+  const weights = turns.map((t) => computeServerTurnWeight(t));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+
+  const estSamples: number[] = [];
+  let cursorSec = 0;
+  for (let b = 0; b < boundaryCount; b++) {
+    cursorSec += (weights[b] / totalWeight) * pureSpeechBudgetSec + fixedGapSec * 0.5;
+    estSamples.push(Math.max(0, Math.min(samples.length, Math.round(cursorSec * sampleRate))));
+    cursorSec += fixedGapSec * 0.5;
+  }
+
+  const hop = Math.max(1, Math.floor(sampleRate * 0.01));
+  const win = Math.max(hop, Math.floor(sampleRate * 0.02));
+  const frameCount = Math.max(1, Math.floor((samples.length - win) / hop));
+  const rmsArr = new Float32Array(frameCount);
+
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * hop;
+    let sumSq = 0;
+    for (let i = start; i < start + win; i++) {
+      const n = samples[i] / 32768;
+      sumSq += n * n;
+    }
+    rmsArr[f] = Math.sqrt(sumSq / win);
+  }
+
+  const voicedRms: number[] = [];
+  for (let f = 0; f < frameCount; f++) {
+    if (rmsArr[f] > 0.005) voicedRms.push(rmsArr[f]);
+  }
+  voicedRms.sort((a, b) => a - b);
+  const p50Voiced = voicedRms.length > 0 ? voicedRms[Math.floor(voicedRms.length * 0.5)] : 0.04;
+  const quietThreshold = Math.max(0.007, Math.min(0.022, p50Voiced * 0.23));
+  const minVoicedRms = Math.max(0.012, p50Voiced * 0.36);
+
+  const rawRuns: { startFrame: number; endFrame: number }[] = [];
+  let runStart = -1;
+  for (let f = 0; f < frameCount; f++) {
+    if (rmsArr[f] <= quietThreshold) {
+      if (runStart === -1) runStart = f;
+    } else if (runStart !== -1) {
+      if (f - runStart >= 3) rawRuns.push({ startFrame: runStart, endFrame: f });
+      runStart = -1;
+    }
+  }
+  if (runStart !== -1 && frameCount - runStart >= 3) {
+    rawRuns.push({ startFrame: runStart, endFrame: frameCount });
+  }
+
+  const mergedRuns: { startFrame: number; endFrame: number }[] = [];
+  for (const run of rawRuns) {
+    const prev = mergedRuns[mergedRuns.length - 1];
+    if (prev && run.startFrame - prev.endFrame <= 3) {
+      let bridgeMax = 0;
+      for (let f = prev.endFrame; f < run.startFrame; f++) {
+        if (rmsArr[f] > bridgeMax) bridgeMax = rmsArr[f];
+      }
+      if (bridgeMax < quietThreshold * 2.2) {
+        prev.endFrame = run.endFrame;
+        continue;
+      }
+    }
+    mergedRuns.push({ ...run });
+  }
+
+  const edgeMarginFrames = Math.min(Math.floor(frameCount * 0.08), 22);
+  interface ServerValley {
+    startSample: number;
+    endSample: number;
+    centerSample: number;
+    durationSec: number;
+    minRms: number;
+    leftSig: ServerVoiceSig | null;
+    rightSig: ServerVoiceSig | null;
+  }
+  const allValleys: ServerValley[] = [];
+
+  for (const run of mergedRuns) {
+    if (run.startFrame <= edgeMarginFrames || run.endFrame >= frameCount - edgeMarginFrames) {
+      continue;
+    }
+    let minRms = Infinity;
+    for (let f = run.startFrame; f < run.endFrame; f++) {
+      if (rmsArr[f] < minRms) minRms = rmsArr[f];
+    }
+    const coreThresh = Math.min(quietThreshold, minRms * 2.4 + 0.0015);
+    let coreSum = 0;
+    let coreCount = 0;
+    for (let f = run.startFrame; f < run.endFrame; f++) {
+      if (rmsArr[f] <= coreThresh) {
+        coreSum += f;
+        coreCount++;
+      }
+    }
+    const coreMidFrame = coreCount > 0 ? coreSum / coreCount : (run.startFrame + run.endFrame) / 2;
+    const startSample = run.startFrame * hop;
+    const endSample = Math.min(samples.length, run.endFrame * hop + win);
+    const rawCenter = Math.round(coreMidFrame * hop + win * 0.5);
+    const innerPad = Math.min(
+      Math.floor((endSample - startSample) * 0.25),
+      Math.floor(sampleRate * 0.02)
+    );
+    const centerSample = Math.max(startSample + innerPad, Math.min(endSample - innerPad, rawCenter));
+    allValleys.push({
+      startSample,
+      endSample,
+      centerSample,
+      durationSec: (endSample - startSample) / sampleRate,
+      minRms,
+      leftSig: null,
+      rightSig: null,
+    });
+  }
+
+  let valleys = allValleys.filter((v) => v.durationSec >= 0.12);
+  if (valleys.length < boundaryCount) {
+    valleys = allValleys.filter((v) => v.durationSec >= 0.04);
+  }
+
+  const needsAcoustics = turns.some(
+    (t, idx) =>
+      idx < turns.length - 1 &&
+      (t.gender !== turns[idx + 1].gender ||
+        (t.voiceName && turns[idx + 1].voiceName && t.voiceName !== turns[idx + 1].voiceName) ||
+        t.characterKey !== turns[idx + 1].characterKey)
+  );
+  if (needsAcoustics) {
+    for (const val of valleys) {
+      if (val.durationSec >= 0.12) {
+        val.leftSig = extractServerVoiceSig(samples, sampleRate, val.startSample, -1, minVoicedRms);
+        val.rightSig = extractServerVoiceSig(samples, sampleRate, val.endSample, 1, minVoicedRms);
+      }
+    }
+  }
+
+  const maxTurnDriftSec = Math.max(2.6, Math.min(7.5, totalSec * 0.36));
+
+  if (valleys.length >= boundaryCount) {
+    const V = valleys.length;
+    const B = boundaryCount;
+    const INF = 1e12;
+    const dp: number[][] = Array.from({ length: B }, () => new Array<number>(V).fill(INF));
+    const prevIdx: number[][] = Array.from({ length: B }, () => new Array<number>(V).fill(-1));
+
+    const scoreValley = (b: number, v: number): number => {
+      const val = valleys[v];
+      const distSec = Math.abs(val.centerSample - estSamples[b]) / sampleRate;
+      let distCost: number;
+      if (distSec <= 1.5) {
+        distCost = distSec * 0.45;
+      } else if (distSec <= maxTurnDriftSec) {
+        distCost = 1.5 * 0.45 + (distSec - 1.5) * 0.95;
+      } else {
+        distCost = 1.5 * 0.45 + (maxTurnDriftSec - 1.5) * 0.95 + (distSec - maxTurnDriftSec) * 3.8;
+      }
+
+      let durTerm = 0;
+      if (val.durationSec < 0.22) durTerm = 1.9;
+      else if (val.durationSec < 0.45) durTerm = -(val.durationSec * 2.4);
+      else if (val.durationSec < 0.8) durTerm = -(val.durationSec * 4.4 + 1.5);
+      else durTerm = -(Math.min(1.6, val.durationSec) * 5.2 + 3.2);
+
+      if ((turns[b].postSilenceSec || 0) > 0 && val.durationSec >= 0.65) {
+        durTerm -= 1.4;
+      }
+
+      let speakerTerm = 0;
+      const curTurn = turns[b];
+      const nextTurn = turns[b + 1];
+      const genderChanged = curTurn.gender !== nextTurn.gender;
+      const voiceChanged =
+        Boolean(curTurn.voiceName && nextTurn.voiceName && curTurn.voiceName !== nextTurn.voiceName) ||
+        curTurn.characterKey !== nextTurn.characterKey;
+
+      if (genderChanged || voiceChanged) {
+        const l = val.leftSig;
+        const r = val.rightSig;
+        if (l && r && l.voicedCount >= 3 && r.voicedCount >= 3) {
+          let shiftScore = 0;
+          let f0OctaveDiff: number | null = null;
+          if (l.medianF0 && r.medianF0 && l.medianF0 > 0 && r.medianF0 > 0) {
+            f0OctaveDiff = Math.abs(Math.log2(r.medianF0 / l.medianF0));
+            shiftScore += Math.min(1.25, f0OctaveDiff * 1.45);
+          }
+          if (l.meanHf !== null && r.meanHf !== null) {
+            shiftScore += Math.min(0.65, Math.abs(Math.log((r.meanHf + 0.012) / (l.meanHf + 0.012))) * 0.4);
+          }
+          if (genderChanged) {
+            speakerTerm -= shiftScore * 3.8;
+            if (f0OctaveDiff !== null && f0OctaveDiff < 0.22) speakerTerm += 2.4;
+          } else {
+            speakerTerm -= shiftScore * 1.25;
+          }
+        }
+      }
+
+      return distCost + val.minRms * 15.0 + durTerm + speakerTerm;
+    };
+
+    for (let v = 0; v <= V - B; v++) {
+      dp[0][v] = scoreValley(0, v);
+    }
+    for (let b = 1; b < B; b++) {
+      for (let v = b; v <= V - (B - b); v++) {
+        const unary = scoreValley(b, v);
+        let bestPrev = -1;
+        let bestScore = INF;
+        for (let pv = b - 1; pv < v; pv++) {
+          if (dp[b - 1][pv] >= INF * 0.5) continue;
+          if (valleys[v].centerSample - valleys[pv].centerSample < sampleRate * 0.22) continue;
+          const cand = dp[b - 1][pv] + unary;
+          if (cand < bestScore) {
+            bestScore = cand;
+            bestPrev = pv;
+          }
+        }
+        if (bestPrev !== -1) {
+          dp[b][v] = bestScore;
+          prevIdx[b][v] = bestPrev;
+        }
+      }
+    }
+
+    let bestEndV = -1;
+    let bestEndScore = INF;
+    for (let v = B - 1; v < V; v++) {
+      if (dp[B - 1][v] < bestEndScore) {
+        bestEndScore = dp[B - 1][v];
+        bestEndV = v;
+      }
+    }
+    if (bestEndV !== -1) {
+      const outSec = new Array<number>(B);
+      let curV = bestEndV;
+      for (let b = B - 1; b >= 0; b--) {
+        outSec[b] = valleys[curV].centerSample / sampleRate;
+        curV = prevIdx[b][curV];
+      }
+      return outSec;
+    }
+  }
+
+  return estSamples.map((s) => s / sampleRate);
+}
+
 function buildCuesForSpeechPiece(
   turns: ParsedTurnPayload[],
   startOffsetSec: number,
   actualDurationSec: number,
-  startCueIndex: number
+  startCueIndex: number,
+  pcm?: Buffer,
+  sampleRate = 24000
 ): SubtitleCuePayload[] {
-  const weights = turns.map((t) => Math.max(4, t.cleanText.length + (t.isTitle ? 4 : 0)));
-  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const boundarySecs =
+    pcm && turns.length > 1
+      ? alignTurnsToPcmBoundaries(pcm, sampleRate, turns)
+      : (() => {
+          const weights = turns.map((t) => computeServerTurnWeight(t));
+          const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+          const out: number[] = [];
+          let acc = 0;
+          for (let i = 0; i < turns.length - 1; i++) {
+            acc += (weights[i] / totalWeight) * actualDurationSec;
+            out.push(acc);
+          }
+          return out;
+        })();
+
   const cues: SubtitleCuePayload[] = [];
   let cursor = startOffsetSec;
 
   turns.forEach((turn, idx) => {
-    const share = (weights[idx] / totalWeight) * actualDurationSec;
-    const endSec = idx === turns.length - 1 ? startOffsetSec + actualDurationSec : cursor + share;
+    const endSec =
+      idx === turns.length - 1
+        ? startOffsetSec + actualDurationSec
+        : startOffsetSec + boundarySecs[idx];
     cues.push({
       index: startCueIndex + idx,
       speakerName: turn.speakerName || "Người dẫn chuyện",
       characterKey: turn.characterKey || "narrator",
       gender: turn.gender === "female" ? "female" : "male",
+      ...(turn.voiceName ? { voiceName: turn.voiceName } : {}),
       text: turn.cleanText,
       startSec: Math.round(cursor * 1000) / 1000,
       endSec: Math.round(endSec * 1000) / 1000,
@@ -788,7 +1200,9 @@ export default async function handler(req: any, res: any) {
           piece.turns,
           timelineCursorSec,
           pieceDurationSec,
-          cueCounter
+          cueCounter,
+          extracted.pcm,
+          sampleRate
         );
         cues.push(...pieceCues);
         cueCounter += pieceCues.length;
