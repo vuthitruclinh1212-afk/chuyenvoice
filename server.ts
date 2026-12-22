@@ -4,15 +4,15 @@ dotenv.config();
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import synthesizeSegmentHandler from "./api/synthesize-segment";
-import voiceStudioHandler from "./api/voice-studio";
+import synthesizeSegmentHandler from "./api/synthesize-segment.ts";
+import voiceStudioHandler from "./api/voice-studio.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: "12mb" }));
 
