@@ -1046,6 +1046,14 @@ export default function App() {
                   }}
                   onInsertQuickTag={handleInsertQuickTag}
                   textareaRef={textareaRef}
+                  hasMasterAudio={Boolean(masterAudioUrl)}
+                  masterDurationSec={masterDurationSec}
+                  baseDurationSec={baseDurationSec}
+                  playbackTimeSec={playbackTimeSec}
+                  cues={baseCues}
+                  onSeekAudio={(timeSec) => {
+                    masterDeckRef.current?.seekTo(timeSec, true);
+                  }}
                 />
               </div>
             </div>

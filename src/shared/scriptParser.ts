@@ -37,7 +37,7 @@ const FEMALE_VOICE_POOL: readonly VoiceId[] = [
 ] as const;
 
 export const SILENCE_TAG_REGEX =
-  /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
+  /\[(?:nghỉ|nghi|pause|silence|chờ|cho|im lặng|im lang)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|giây|giay)?\]/gi;
 
 export const SFX_TAG_REGEX =
   /\[(?:(?:tiếng|tieng|âm thanh|am thanh|hiệu ứng|hieu ung|sfx)\s+)?(vuốt chuyển cảnh|vuot chuyen canh|chuyển cảnh|chuyen canh|vuốt|vuot|whoosh|swoosh|ting|điểm nhấn|diem nhan|bell\s*ding|chuông|chuong|reng chuông|reng chuong|bell|chime|lật sách|lat sach|lật trang|lat trang|trang sách|trang sach|page\s*turn|page\s*flip|máy ảnh|may anh|bấm máy|bam may|chụp ảnh|chup anh|camera\s*shutter|shutter|đồng hồ|dong ho|tích tắc|tich tac|clock\s*tick(?:ing)?|tick\s*tock|gõ cửa|go cua|door\s*knock|knock|cửa kẽo kẹt|cua keo ket|kẽo kẹt|keo ket|creaking\s*door|door\s*creak|mở cửa|mo cua|door\s*open|door|bước chân|buoc chan|footsteps?|steps|gõ phím|go phim|bàn phím|ban phim|keyboard|typing|rót nước|rot nuoc|rót trà|rot tra|pouring(?:\s*liquid|\s*water|\s*tea)?|trống trầm|trong tram|kịch tính|kich tinh|dramatic\s*boom|bass\s*drop|boom|vỗ tay|vo tay|applause|clap|đĩa than|dia than|kéo đĩa|keo dia|record\s*scratch|scratch|bộp ý tưởng|bop y tuong|nảy ý tưởng|nay y tuong|bộp|bop|pop|bubble|nhịp tim|nhip tim|tim đập|tim dap|heartbeat|thump|sấm rền|sam ren|tiếng sấm|tieng sam|thunder|gió rít|gio rit|gió thổi|gio thoi|howling\s*wind|wind|chuông gió|chuong gio|wind\s*chimes?|chimes|phép thuật|phep thuat|lấp lánh|lap lanh|magic(?:\s*sparkle)?|sparkle|giọt nước|giot nuoc|văng nước|vang nuoc|water\s*drop|splash)\]/gi;

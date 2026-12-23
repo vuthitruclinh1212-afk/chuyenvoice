@@ -8,11 +8,17 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  Upload,
+  FileAudio,
+  Subtitles,
+  ChevronLeft,
+  ChevronRight,
+  AlertCircle,
 } from "lucide-react";
 import { HistoryRecordMeta, SubtitleCue } from "../types/studio";
 import { formatTimecode } from "../utils/audioEngine";
 import { loadHistoryAudioBlob } from "../utils/historyStorage";
-import { computeScaledCues } from "../utils/subtitleExporter";
+import { computeScaledCues, parseSrtToCues } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
 
 interface DictationTrainerTabProps {
@@ -37,6 +43,15 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
     computeScaledCues(baseCues, baseDurationSec, masterDurationSec)
   );
 
+  // External Audio + .SRT state (0 Token completely local!)
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
+  const [customAudioName, setCustomAudioName] = useState<string | null>(null);
+  const [customAudioDurationSec, setCustomAudioDurationSec] = useState<number>(0);
+  const [customSrtCues, setCustomSrtCues] = useState<SubtitleCue[]>([]);
+  const [customSrtName, setCustomSrtName] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState<boolean>(false);
+
   const [selectedCueIdx, setSelectedCueIdx] = useState<number>(0);
   const [loopSentence, setLoopSentence] = useState<boolean>(true);
   const [hideScript, setHideScript] = useState<boolean>(true);
@@ -51,6 +66,9 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ownedBlobUrlRef = useRef<string | null>(null);
+  const customAudioUrlRef = useRef<string | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const srtInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,7 +77,16 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
         URL.revokeObjectURL(ownedBlobUrlRef.current);
         ownedBlobUrlRef.current = null;
       }
-      if (sourceId === "current_master") {
+
+      if (sourceId === "custom_files") {
+        setAudioUrl(customAudioUrl);
+        setDurationSec(
+          customAudioDurationSec ||
+            customSrtCues[customSrtCues.length - 1]?.endSec ||
+            0
+        );
+        setCues(customSrtCues);
+      } else if (sourceId === "current_master") {
         setAudioUrl(masterAudioUrl);
         setDurationSec(masterDurationSec);
         setCues(computeScaledCues(baseCues, baseDurationSec, masterDurationSec));
@@ -83,11 +110,22 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [sourceId, masterAudioUrl, masterDurationSec, baseCues, baseDurationSec, historyRecords]);
+  }, [
+    sourceId,
+    masterAudioUrl,
+    masterDurationSec,
+    baseCues,
+    baseDurationSec,
+    historyRecords,
+    customAudioUrl,
+    customAudioDurationSec,
+    customSrtCues,
+  ]);
 
   useEffect(() => {
     return () => {
       if (ownedBlobUrlRef.current) URL.revokeObjectURL(ownedBlobUrlRef.current);
+      if (customAudioUrlRef.current) URL.revokeObjectURL(customAudioUrlRef.current);
     };
   }, []);
 
@@ -97,11 +135,64 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
     }
   }, [playbackRate]);
 
+  const handleLoadExternalAudio = (file: File) => {
+    setUploadError(null);
+    if (customAudioUrlRef.current) {
+      URL.revokeObjectURL(customAudioUrlRef.current);
+    }
+    const url = URL.createObjectURL(file);
+    customAudioUrlRef.current = url;
+    setCustomAudioUrl(url);
+    setCustomAudioName(file.name);
+    setCustomAudioDurationSec(0);
+    setSourceId("custom_files");
+  };
+
+  const handleLoadExternalSrt = async (file: File) => {
+    setUploadError(null);
+    try {
+      const text = await file.text();
+      const parsed = parseSrtToCues(text);
+      if (parsed.length === 0) {
+        setUploadError(
+          `Không tìm thấy câu thoại hợp lệ trong "${file.name}". Hãy kiểm tra đúng định dạng .SRT (00:00:01,000 --> 00:00:04,000).`
+        );
+        return;
+      }
+      setCustomSrtCues(parsed);
+      setCustomSrtName(file.name);
+      setSourceId("custom_files");
+    } catch {
+      setUploadError(`Không thể đọc tệp phụ đề "${file.name}".`);
+    }
+  };
+
+  const handleMixedFileList = async (files: FileList | File[]) => {
+    const arr = Array.from(files);
+    for (const file of arr) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".srt") || lower.endsWith(".vtt") || lower.endsWith(".lrc")) {
+        await handleLoadExternalSrt(file);
+      } else if (
+        file.type.startsWith("audio/") ||
+        /\.(mp3|wav|m4a|ogg|aac|flac|webm|opus)$/i.test(lower)
+      ) {
+        handleLoadExternalAudio(file);
+      } else {
+        setUploadError(
+          `Định dạng "${file.name}" không được hỗ trợ. Vui lòng chọn file âm thanh (.mp3, .wav, .m4a...) và file phụ đề (.srt, .vtt, .lrc).`
+        );
+      }
+    }
+  };
+
   const activeCue = useMemo(() => cues[selectedCueIdx] || null, [cues, selectedCueIdx]);
 
   const jumpToCue = (idx: number, autoPlay = true) => {
-    const target = cues[idx];
-    setSelectedCueIdx(idx);
+    if (cues.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(cues.length - 1, idx));
+    const target = cues[clampedIdx];
+    setSelectedCueIdx(clampedIdx);
     setCheckedResult(null);
     if (!target || !audioRef.current) return;
     audioRef.current.currentTime = target.startSec;
@@ -143,10 +234,29 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
     setCheckedResult({ accuracyPct: pct, tokens });
   };
 
+  const hasCustomMedia = Boolean(customAudioUrl || customSrtCues.length > 0);
+
   return (
-    <section className="relative siren-bronze-panel rounded-2xl p-5 sm:p-6 space-y-5">
+    <section
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFiles(true);
+      }}
+      onDragLeave={() => setIsDraggingFiles(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFiles(false);
+        if (e.dataTransfer.files?.length) {
+          handleMixedFileList(e.dataTransfer.files);
+        }
+      }}
+      className={`relative siren-bronze-panel rounded-2xl p-5 sm:p-6 space-y-5 transition-all ${
+        isDraggingFiles ? "ring-2 ring-emerald-400/80" : ""
+      }`}
+    >
       <BronzeFiligreeCorners />
 
+      {/* Header + Source Switcher */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#C89246]/30">
         <div>
           <h2 className="font-crest text-base sm:text-lg font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
@@ -154,18 +264,24 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
             Phòng Luyện Nghe Chép Chính Tả
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Lùi nhanh 3–5 giây, lặp lại chính xác từng câu chọn sẵn và ẩn/hiện văn bản gốc để luyện nghe chép (0 Token).
+            Nạp trực tiếp file âm thanh + file phụ đề .SRT từ máy của bạn hoặc dùng bản thu có sẵn để luyện nghe chép (0 Token).
           </p>
         </div>
 
         <select
+          aria-label="Chọn nguồn âm thanh luyện nghe chép"
           value={sourceId}
           onChange={(e) => setSourceId(e.target.value)}
-          className="px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/35 text-xs text-slate-100 max-w-xs"
+          className="px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/35 text-xs text-slate-100 max-w-xs cursor-pointer"
         >
           <option value="current_master" className="bg-[#081622]">
             Bản thu Master hiện tại ({masterDurationSec > 0 ? formatTimecode(masterDurationSec) : "Trống"})
           </option>
+          {hasCustomMedia && (
+            <option value="custom_files" className="bg-[#081622]">
+              File ngoài ({customAudioName || "Chưa có audio"} + {customSrtCues.length} câu SRT)
+            </option>
+          )}
           {historyRecords.map((r) => (
             <option key={r.id} value={r.id} className="bg-[#081622]">
               {r.fileName} ({formatTimecode(r.durationSec)})
@@ -174,9 +290,75 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
         </select>
       </div>
 
+      {/* Zero-Token External Audio + .SRT Importer Bar */}
+      <div className="relative z-10 rounded-xl bg-[#05121D]/90 border border-cyan-500/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.webm"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleLoadExternalAudio(f);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => audioInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#082233] hover:bg-[#0D324A] border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileAudio className="w-3.5 h-3.5 text-cyan-300" />
+            {customAudioName ? `Audio: ${customAudioName.slice(0, 22)}` : "Chọn file âm thanh (.MP3 / .WAV...)"}
+          </button>
+
+          <input
+            ref={srtInputRef}
+            type="file"
+            accept=".srt,.vtt,.lrc,text/plain"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleLoadExternalSrt(f);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => srtInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#082423] hover:bg-[#0D3835] border border-emerald-400/45 text-xs font-semibold text-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Subtitles className="w-3.5 h-3.5 text-emerald-300" />
+            {customSrtName
+              ? `SRT: ${customSrtName.slice(0, 20)} (${customSrtCues.length} câu)`
+              : "Chọn file phụ đề (.SRT / .VTT)"}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] text-slate-400">
+          <Upload className="w-3.5 h-3.5 text-cyan-300/80 shrink-0" />
+          <span>Hoặc kéo thả cả 2 file Audio + .SRT vào đây (xử lý trực tiếp, 0 Token)</span>
+        </div>
+      </div>
+
+      {uploadError && (
+        <div className="relative z-10 rounded-xl bg-rose-950/60 border border-rose-400/45 px-3.5 py-2.5 flex items-start gap-2 text-xs text-rose-100">
+          <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+
       {!audioUrl ? (
-        <div className="relative z-10 py-14 text-center rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/30 text-xs text-slate-400">
-          Chưa có bản thu nào để luyện nghe. Hãy tạo giọng nói ở tab Kịch Bản hoặc chọn một bản thu trong Lịch Sử.
+        <div className="relative z-10 py-12 px-4 text-center rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/30 text-xs text-slate-300 space-y-2">
+          <p className="font-semibold text-slate-200">
+            {customSrtCues.length > 0 && sourceId === "custom_files"
+              ? `Đã nạp xong ${customSrtCues.length} câu phụ đề từ "${customSrtName}". Hãy chọn tiếp file âm thanh để bắt đầu nghe!`
+              : "Chưa có âm thanh để luyện nghe."}
+          </p>
+          <p className="text-slate-400">
+            Hãy bấm chọn cặp file Audio + .SRT ở thanh phía trên, hoặc chọn bản thu có sẵn ở góc phải.
+          </p>
         </div>
       ) : (
         <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -185,6 +367,16 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
             <audio
               ref={audioRef}
               src={audioUrl}
+              onLoadedMetadata={(e) => {
+                const dur = e.currentTarget.duration;
+                if (Number.isFinite(dur) && dur > 0) {
+                  setDurationSec(dur);
+                  if (sourceId === "custom_files") {
+                    setCustomAudioDurationSec(dur);
+                  }
+                }
+                e.currentTarget.playbackRate = playbackRate;
+              }}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onEnded={() => setIsPlaying(false)}
@@ -225,7 +417,11 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
                       const el = audioRef.current;
                       if (!el) return;
                       if (el.paused) {
-                        if (loopSentence && activeCue && (el.currentTime < activeCue.startSec || el.currentTime > activeCue.endSec)) {
+                        if (
+                          loopSentence &&
+                          activeCue &&
+                          (el.currentTime < activeCue.startSec || el.currentTime > activeCue.endSec)
+                        ) {
                           el.currentTime = activeCue.startSec;
                         }
                         el.play().catch(() => {});
@@ -235,7 +431,11 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
                     }}
                     className="siren-play-orb w-11 h-11 rounded-full flex items-center justify-center text-cyan-100 cursor-pointer"
                   >
-                    {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+                    {isPlaying ? (
+                      <Pause className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    )}
                   </button>
 
                   <span className="font-mono text-xs text-cyan-200 tabular-nums">
@@ -245,9 +445,10 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
 
                 <div className="flex items-center gap-2">
                   <select
+                    aria-label="Tốc độ phát luyện nghe"
                     value={playbackRate}
                     onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
-                    className="px-2 py-1 rounded-lg bg-[#040D15] border border-slate-700 text-xs font-mono text-slate-200"
+                    className="px-2 py-1 rounded-lg bg-[#040D15] border border-slate-700 text-xs font-mono text-slate-200 cursor-pointer"
                   >
                     <option value={0.7}>0.70x</option>
                     <option value={0.85}>0.85x</option>
@@ -284,16 +485,42 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
               </div>
 
               {activeCue && (
-                <div className="p-3 rounded-lg bg-[#040D15] border border-slate-800 space-y-1.5">
+                <div className="p-3 rounded-lg bg-[#040D15] border border-slate-800 space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
                     <span className="font-semibold text-cyan-300">
-                      Câu #{selectedCueIdx + 1} · {activeCue.speakerName}
+                      Câu #{selectedCueIdx + 1}/{cues.length} · {activeCue.speakerName}
                     </span>
-                    <span>
-                      {formatTimecode(activeCue.startSec)} → {formatTimecode(activeCue.endSec)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span>
+                        {formatTimecode(activeCue.startSec)} → {formatTimecode(activeCue.endSec)}
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={selectedCueIdx <= 0}
+                          onClick={() => jumpToCue(selectedCueIdx - 1, true)}
+                          title="Câu trước"
+                          className="p-1 rounded bg-[#071622] border border-slate-700 text-slate-200 hover:border-cyan-400 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedCueIdx >= cues.length - 1}
+                          onClick={() => jumpToCue(selectedCueIdx + 1, true)}
+                          title="Câu tiếp theo"
+                          className="p-1 rounded bg-[#071622] border border-slate-700 text-slate-200 hover:border-cyan-400 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <p className={`text-sm leading-relaxed transition-all ${hideScript ? "blur-sm select-none text-slate-500" : "text-slate-100"}`}>
+                  <p
+                    className={`text-sm leading-relaxed transition-all ${
+                      hideScript ? "blur-sm select-none text-slate-500" : "text-slate-100"
+                    }`}
+                  >
                     {activeCue.text}
                   </p>
                 </div>
@@ -346,10 +573,18 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
             <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
               Chọn Câu Để Lặp ({cues.length} câu)
             </h3>
-            <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
               {cues.length === 0 ? (
-                <div className="p-4 text-xs text-slate-400 text-center">
-                  Bản thu này chưa có danh sách phân đoạn câu thoại.
+                <div className="p-4 text-xs text-slate-400 text-center space-y-2">
+                  <p>Âm thanh này chưa có danh sách phân đoạn câu (.SRT).</p>
+                  <button
+                    type="button"
+                    onClick={() => srtInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-semibold text-emerald-100 cursor-pointer"
+                  >
+                    <Subtitles className="w-3.5 h-3.5" />
+                    Nạp file .SRT ngay (0 Token)
+                  </button>
                 </div>
               ) : (
                 cues.map((cue, idx) => {
@@ -373,7 +608,15 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
                           {formatTimecode(cue.startSec)} – {formatTimecode(cue.endSec)}
                         </span>
                       </div>
-                      <div className={`text-xs mt-1 ${hideScript && !active ? "blur-sm select-none text-slate-500" : hideScript ? "blur-sm select-none text-slate-400" : "text-slate-200"}`}>
+                      <div
+                        className={`text-xs mt-1 ${
+                          hideScript && !active
+                            ? "blur-sm select-none text-slate-500"
+                            : hideScript
+                            ? "blur-sm select-none text-slate-400"
+                            : "text-slate-200"
+                        }`}
+                      >
                         {cue.text}
                       </div>
                     </button>

@@ -30,6 +30,7 @@ import { BronzeFiligreeCorners } from "./SirenChrome";
 export interface MasterDeckHandle {
   togglePlayPause: () => void;
   seekBy: (deltaSec: number) => void;
+  seekTo: (timeSec: number, autoPlay?: boolean) => void;
 }
 
 interface MasterExportDeckProps {
@@ -224,6 +225,17 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
         audio.currentTime = nextSec;
         setCurrentTime(nextSec);
         onPlaybackTimeUpdate?.(nextSec);
+      },
+      seekTo: (timeSec: number, autoPlay = true) => {
+        const audio = audioRef.current;
+        if (!audio || !hasAudio || duration <= 0) return;
+        const clamped = Math.max(0, Math.min(duration, timeSec));
+        audio.currentTime = clamped;
+        setCurrentTime(clamped);
+        onPlaybackTimeUpdate?.(clamped);
+        if (autoPlay && audio.paused) {
+          audio.play().catch((e) => console.warn("Playback error:", e));
+        }
       },
     }),
     [hasAudio, duration, masterAudioUrl]
