@@ -188,3 +188,204 @@ export function parseSrtToCues(rawContent: string): SubtitleCue[] {
   return cues;
 }
 
+/**
+ * Parses flexible user timestamp input:
+ * - "14.25" or "14,25" -> 14.25s
+ * - "01:14.25" -> 74.25s
+ * - "00:01:14,250" -> 74.25s
+ */
+export function parseCueTimeInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.replace(",", ".");
+  if (!normalized.includes(":")) {
+    const secs = Number(normalized);
+    if (!Number.isFinite(secs) || secs < 0) return null;
+    return Math.round(secs * 1000) / 1000;
+  }
+  const parsed = parseFlexibleTimestampToSec(normalized);
+  if (parsed === null || !Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.round(parsed * 1000) / 1000;
+}
+
+export function formatEditableTimestamp(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const hours = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = Math.floor(clamped % 60);
+  const ms = Math.round((clamped % 1) * 1000);
+  const safeMs = ms >= 1000 ? 999 : ms;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(safeMs).padStart(3, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(safeMs).padStart(3, "0")}`;
+}
+
+export function sortAndReindexCues(cues: SubtitleCue[]): SubtitleCue[] {
+  return [...cues]
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+    .map((cue, idx) => {
+      const startSec = Math.max(0, Math.round(cue.startSec * 1000) / 1000);
+      const endSec = Math.max(
+        Math.round((startSec + 0.2) * 1000) / 1000,
+        Math.round(cue.endSec * 1000) / 1000
+      );
+      return {
+        ...cue,
+        index: idx + 1,
+        startSec,
+        endSec,
+      };
+    });
+}
+
+export function shiftCuesOffset(
+  cues: SubtitleCue[],
+  deltaSec: number,
+  fromIndex = 0
+): SubtitleCue[] {
+  return cues.map((cue, idx) => {
+    if (idx < fromIndex) return { ...cue, index: idx + 1 };
+    const startSec = Math.max(0, Math.round((cue.startSec + deltaSec) * 1000) / 1000);
+    const dur = Math.max(0.2, cue.endSec - cue.startSec);
+    const endSec = Math.max(
+      Math.round((startSec + 0.2) * 1000) / 1000,
+      Math.round(Math.max(cue.endSec + deltaSec, startSec + dur) * 1000) / 1000
+    );
+    return {
+      ...cue,
+      index: idx + 1,
+      startSec,
+      endSec,
+    };
+  });
+}
+
+export function splitCueAtTime(
+  cues: SubtitleCue[],
+  index: number,
+  splitTimeSec?: number
+): SubtitleCue[] {
+  const target = cues[index];
+  if (!target) return cues;
+  const dur = Math.max(0.4, target.endSec - target.startSec);
+  const ratioPoint =
+    typeof splitTimeSec === "number" &&
+    splitTimeSec > target.startSec + 0.15 &&
+    splitTimeSec < target.endSec - 0.15
+      ? splitTimeSec
+      : target.startSec + dur / 2;
+  const midSec = Math.round(ratioPoint * 1000) / 1000;
+  const ratio = Math.min(0.85, Math.max(0.15, (midSec - target.startSec) / dur));
+
+  const trimmed = target.text.trim();
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  let leftText = trimmed;
+  let rightText = trimmed;
+
+  if (words.length >= 2) {
+    const splitWordIdx = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+    leftText = words.slice(0, splitWordIdx).join(" ");
+    rightText = words.slice(splitWordIdx).join(" ");
+  } else if (trimmed.length >= 2) {
+    const splitCharIdx = Math.max(
+      1,
+      Math.min(trimmed.length - 1, Math.round(trimmed.length * ratio))
+    );
+    leftText = trimmed.slice(0, splitCharIdx);
+    rightText = trimmed.slice(splitCharIdx);
+  }
+
+  const first: SubtitleCue = {
+    ...target,
+    text: leftText,
+    endSec: midSec,
+  };
+  const second: SubtitleCue = {
+    ...target,
+    text: rightText,
+    startSec: midSec,
+    endSec: Math.max(Math.round((midSec + 0.25) * 1000) / 1000, target.endSec),
+  };
+
+  const next = [...cues.slice(0, index), first, second, ...cues.slice(index + 1)];
+  return next.map((c, idx) => ({ ...c, index: idx + 1 }));
+}
+
+export function mergeCueWithNext(cues: SubtitleCue[], index: number): SubtitleCue[] {
+  const cur = cues[index];
+  const nextCue = cues[index + 1];
+  if (!cur || !nextCue) return cues;
+  const merged: SubtitleCue = {
+    ...cur,
+    text: `${cur.text.trim()} ${nextCue.text.trim()}`.trim(),
+    startSec: Math.min(cur.startSec, nextCue.startSec),
+    endSec: Math.max(cur.endSec, nextCue.endSec),
+  };
+  const next = [...cues.slice(0, index), merged, ...cues.slice(index + 2)];
+  return next.map((c, idx) => ({ ...c, index: idx + 1 }));
+}
+
+export function scaleEditedCuesBackToBase(
+  editedScaledCues: SubtitleCue[],
+  baseDurationSec: number,
+  masterDurationSec: number
+): SubtitleCue[] {
+  if (editedScaledCues.length === 0) return [];
+  const invScale =
+    baseDurationSec > 0.1 && masterDurationSec > 0.1
+      ? baseDurationSec / masterDurationSec
+      : 1;
+  const scaledBack = editedScaledCues.map((cue) => {
+    const startSec = Math.max(0, Math.round(cue.startSec * invScale * 1000) / 1000);
+    const endSec = Math.max(
+      Math.round((startSec + 0.2) * 1000) / 1000,
+      Math.round(cue.endSec * invScale * 1000) / 1000
+    );
+    return {
+      ...cue,
+      startSec,
+      endSec,
+    };
+  });
+  return sortAndReindexCues(scaledBack);
+}
+
+const DEFAULT_NEUTRAL_SPEAKERS = new Set(["Người dẫn chuyện", "Tệp SRT", "Tệp LRC"]);
+
+export function generateRawSrtFromCues(
+  cues: SubtitleCue[],
+  includeSpeakerPrefix = true
+): string {
+  return sortAndReindexCues(cues)
+    .map((cue, idx) => {
+      const prefix =
+        includeSpeakerPrefix &&
+        cue.speakerName &&
+        !DEFAULT_NEUTRAL_SPEAKERS.has(cue.speakerName) &&
+        !cue.isTitle
+          ? `${cue.speakerName}: `
+          : "";
+      return `${idx + 1}\n${formatSrtTimestamp(cue.startSec)} --> ${formatSrtTimestamp(cue.endSec)}\n${prefix}${cue.text}\n`;
+    })
+    .join("\n");
+}
+
+export function generateRawLrcFromCues(
+  cues: SubtitleCue[],
+  title = "VoxStage AI"
+): string {
+  const header = `[ti:${title}]\n[by:VoxStage AI Siren Studio]\n\n`;
+  const body = sortAndReindexCues(cues)
+    .map((cue) => {
+      const prefix =
+        cue.speakerName &&
+        !DEFAULT_NEUTRAL_SPEAKERS.has(cue.speakerName) &&
+        !cue.isTitle
+          ? `[${cue.speakerName}] `
+          : "";
+      return `${formatLrcTimestamp(cue.startSec)}${prefix}${cue.text}`;
+    })
+    .join("\n");
+  return header + body + "\n";
+}

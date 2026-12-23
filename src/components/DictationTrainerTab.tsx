@@ -14,12 +14,20 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertCircle,
+  Pencil,
+  Download,
 } from "lucide-react";
 import { HistoryRecordMeta, SubtitleCue } from "../types/studio";
-import { formatTimecode } from "../utils/audioEngine";
+import { formatTimecode, triggerBlobDownload } from "../utils/audioEngine";
 import { loadHistoryAudioBlob } from "../utils/historyStorage";
-import { computeScaledCues, parseSrtToCues } from "../utils/subtitleExporter";
+import {
+  computeScaledCues,
+  generateRawSrtFromCues,
+  parseSrtToCues,
+  scaleEditedCuesBackToBase,
+} from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
+import { SrtSyncEditor } from "./SrtSyncEditor";
 
 interface DictationTrainerTabProps {
   masterAudioUrl: string | null;
@@ -27,6 +35,8 @@ interface DictationTrainerTabProps {
   baseCues: SubtitleCue[];
   baseDurationSec: number;
   historyRecords: HistoryRecordMeta[];
+  onSyncMasterCues?: (nextBaseCues: SubtitleCue[]) => void;
+  onUpdateHistoryCues?: (historyId: string, nextCues: SubtitleCue[]) => void;
 }
 
 export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
@@ -35,6 +45,8 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
   baseCues,
   baseDurationSec,
   historyRecords,
+  onSyncMasterCues,
+  onUpdateHistoryCues,
 }) => {
   const [sourceId, setSourceId] = useState<string>("current_master");
   const [audioUrl, setAudioUrl] = useState<string | null>(masterAudioUrl);
@@ -42,6 +54,7 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
   const [cues, setCues] = useState<SubtitleCue[]>(() =>
     computeScaledCues(baseCues, baseDurationSec, masterDurationSec)
   );
+  const [isEditingSrt, setIsEditingSrt] = useState<boolean>(false);
 
   // External Audio + .SRT state (0 Token completely local!)
   const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
@@ -70,9 +83,10 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const srtInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Load audio blob/URL ONLY when the selected source or audio file changes (never interrupt playback on cue edits)
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
+    const loadAudioSource = async () => {
       if (ownedBlobUrlRef.current) {
         URL.revokeObjectURL(ownedBlobUrlRef.current);
         ownedBlobUrlRef.current = null;
@@ -85,11 +99,9 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
             customSrtCues[customSrtCues.length - 1]?.endSec ||
             0
         );
-        setCues(customSrtCues);
       } else if (sourceId === "current_master") {
         setAudioUrl(masterAudioUrl);
         setDurationSec(masterDurationSec);
-        setCues(computeScaledCues(baseCues, baseDurationSec, masterDurationSec));
       } else {
         const rec = historyRecords.find((r) => r.id === sourceId);
         const blob = await loadHistoryAudioBlob(sourceId);
@@ -106,20 +118,33 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
       setCurrentTime(0);
       setCheckedResult(null);
     };
-    load();
+    loadAudioSource();
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceId, masterAudioUrl, customAudioUrl]);
+
+  // Keep cues synced cleanly without interrupting playback when master or custom SRT updates
+  useEffect(() => {
+    if (sourceId === "current_master") {
+      setDurationSec(masterDurationSec);
+      setCues(computeScaledCues(baseCues, baseDurationSec, masterDurationSec));
+    } else if (sourceId === "custom_files") {
+      setCues(customSrtCues);
+      if (customAudioDurationSec > 0) {
+        setDurationSec(customAudioDurationSec);
+      } else if (customSrtCues.length > 0) {
+        setDurationSec(customSrtCues[customSrtCues.length - 1].endSec);
+      }
+    }
   }, [
     sourceId,
-    masterAudioUrl,
-    masterDurationSec,
     baseCues,
     baseDurationSec,
-    historyRecords,
-    customAudioUrl,
-    customAudioDurationSec,
+    masterDurationSec,
     customSrtCues,
+    customAudioDurationSec,
   ]);
 
   useEffect(() => {
@@ -232,6 +257,41 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
     });
     const pct = expected.length > 0 ? Math.round((hits / expected.length) * 100) : 0;
     setCheckedResult({ accuracyPct: pct, tokens });
+  };
+
+  const handleEditedCuesChange = (nextCues: SubtitleCue[]) => {
+    setCues(nextCues);
+    if (nextCues.length > 0 && selectedCueIdx >= nextCues.length) {
+      setSelectedCueIdx(nextCues.length - 1);
+    }
+    if (sourceId === "custom_files") {
+      setCustomSrtCues(nextCues);
+    } else if (sourceId === "current_master") {
+      if (onSyncMasterCues) {
+        onSyncMasterCues(
+          scaleEditedCuesBackToBase(nextCues, baseDurationSec, masterDurationSec)
+        );
+      }
+    } else if (onUpdateHistoryCues) {
+      const rec = historyRecords.find((r) => r.id === sourceId);
+      const recBaseEnd = rec?.cues?.[rec.cues.length - 1]?.endSec || rec?.durationSec || 0;
+      const recDur = rec?.durationSec || 0;
+      onUpdateHistoryCues(
+        sourceId,
+        scaleEditedCuesBackToBase(nextCues, recBaseEnd, recDur)
+      );
+    }
+  };
+
+  const handleDownloadFixedSrt = () => {
+    if (cues.length === 0) return;
+    const rawSrt = generateRawSrtFromCues(cues, true);
+    const baseName =
+      sourceId === "custom_files"
+        ? (customSrtName || customAudioName || "phu-de-da-sua").replace(/\.[^.]+$/, "")
+        : "luyen-nghe-phu-de";
+    const blob = new Blob([rawSrt], { type: "text/plain;charset=utf-8" });
+    triggerBlobDownload(blob, baseName, "srt");
   };
 
   const hasCustomMedia = Boolean(customAudioUrl || customSrtCues.length > 0);
@@ -568,62 +628,118 @@ export const DictationTrainerTab: React.FC<DictationTrainerTabProps> = ({
             </div>
           </div>
 
-          {/* Right: Selectable Cue Segments List */}
-          <div className="lg:col-span-5 rounded-xl bg-[#071622]/85 border border-cyan-500/25 p-4 space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
-              Chọn Câu Để Lặp ({cues.length} câu)
-            </h3>
-            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-              {cues.length === 0 ? (
-                <div className="p-4 text-xs text-slate-400 text-center space-y-2">
-                  <p>Âm thanh này chưa có danh sách phân đoạn câu (.SRT).</p>
-                  <button
-                    type="button"
-                    onClick={() => srtInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-semibold text-emerald-100 cursor-pointer"
-                  >
-                    <Subtitles className="w-3.5 h-3.5" />
-                    Nạp file .SRT ngay (0 Token)
-                  </button>
-                </div>
-              ) : (
-                cues.map((cue, idx) => {
-                  const active = idx === selectedCueIdx;
-                  return (
-                    <button
-                      key={`${cue.index}-${idx}`}
-                      type="button"
-                      onClick={() => jumpToCue(idx, true)}
-                      className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                        active
-                          ? "bg-emerald-500/15 border-emerald-400/55"
-                          : "bg-[#040D15] border-slate-800 hover:border-cyan-500/35"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 tabular-nums">
-                        <span className="font-semibold text-cyan-300">
-                          #{idx + 1} · {cue.speakerName}
-                        </span>
-                        <span className="font-mono">
-                          {formatTimecode(cue.startSec)} – {formatTimecode(cue.endSec)}
-                        </span>
-                      </div>
-                      <div
-                        className={`text-xs mt-1 ${
-                          hideScript && !active
-                            ? "blur-sm select-none text-slate-500"
-                            : hideScript
-                            ? "blur-sm select-none text-slate-400"
-                            : "text-slate-200"
+          {/* Right: Selectable Cue Segments List & Manual SRT Editor */}
+          <div className="lg:col-span-5 rounded-xl bg-[#071622]/85 border border-cyan-500/25 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                Chọn Câu Để Lặp ({cues.length} câu)
+              </h3>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSrt((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                    isEditingSrt
+                      ? "bg-emerald-500/25 border-emerald-400/55 text-emerald-100"
+                      : "bg-[#082233] hover:bg-[#0D324A] border-cyan-400/45 text-cyan-100"
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  {isEditingSrt ? "Xong & Đồng bộ" : "Chỉnh sửa .SRT"}
+                </button>
+                <button
+                  type="button"
+                  disabled={cues.length === 0}
+                  onClick={handleDownloadFixedSrt}
+                  title="Tải file .SRT sau khi đã chỉnh sửa mốc thời gian"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-[11px] font-semibold text-amber-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  Tải .SRT
+                </button>
+              </div>
+            </div>
+
+            {isEditingSrt ? (
+              <SrtSyncEditor
+                compact
+                cues={cues}
+                playbackTimeSec={currentTime}
+                selectedIndex={selectedCueIdx}
+                onSelectIndex={(idx) => setSelectedCueIdx(idx)}
+                onSeekAudio={(sec) => {
+                  if (audioRef.current) {
+                    audioRef.current.currentTime = sec;
+                    setCurrentTime(sec);
+                    audioRef.current.play().catch(() => {});
+                  }
+                }}
+                onChangeCues={handleEditedCuesChange}
+                maxListHeightClass="max-h-[360px]"
+              />
+            ) : (
+              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                {cues.length === 0 ? (
+                  <div className="p-4 text-xs text-slate-400 text-center space-y-2">
+                    <p>Âm thanh này chưa có danh sách phân đoạn câu (.SRT).</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => srtInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-semibold text-emerald-100 cursor-pointer"
+                      >
+                        <Subtitles className="w-3.5 h-3.5" />
+                        Nạp file .SRT ngay (0 Token)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingSrt(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#082233] hover:bg-[#0D324A] border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Tạo .SRT thủ công
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  cues.map((cue, idx) => {
+                    const active = idx === selectedCueIdx;
+                    return (
+                      <button
+                        key={`${cue.index}-${idx}`}
+                        type="button"
+                        onClick={() => jumpToCue(idx, true)}
+                        className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? "bg-emerald-500/15 border-emerald-400/55"
+                            : "bg-[#040D15] border-slate-800 hover:border-cyan-500/35"
                         }`}
                       >
-                        {cue.text}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400 tabular-nums">
+                          <span className="font-semibold text-cyan-300">
+                            #{idx + 1} · {cue.speakerName}
+                          </span>
+                          <span className="font-mono">
+                            {formatTimecode(cue.startSec)} – {formatTimecode(cue.endSec)}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-xs mt-1 ${
+                            hideScript && !active
+                              ? "blur-sm select-none text-slate-500"
+                              : hideScript
+                              ? "blur-sm select-none text-slate-400"
+                              : "text-slate-200"
+                          }`}
+                        >
+                          {cue.text}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

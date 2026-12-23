@@ -219,6 +219,20 @@ export interface HistoryAudioRecord extends HistoryRecordMeta {
   wavBase64?: string;
 }
 
+export interface SleepExternalTrackMeta {
+  id: string;
+  fileName: string;
+  durationSec: number;
+  byteSize: number;
+  mimeType: string;
+  createdAt: string;
+}
+
+export interface SleepExternalTrackRecord extends SleepExternalTrackMeta {
+  audioBlob: Blob;
+}
+
+
 export interface AcousticPresetInfo {
   id: AcousticPresetId;
   name: string;

@@ -85,6 +85,10 @@ export const MultiTrackTimelineTab: React.FC<MultiTrackTimelineTabProps> = ({
 
   // --- #3 PASSIVE LISTENING LOOP STATE ---
   const [loopSourceId, setLoopSourceId] = useState<string>("current_master");
+  const [loopCustomWavBuffer, setLoopCustomWavBuffer] = useState<ArrayBuffer | null>(null);
+  const [loopCustomFileName, setLoopCustomFileName] = useState<string | null>(null);
+  const [loopCustomDurationSec, setLoopCustomDurationSec] = useState<number>(0);
+  const loopCustomInputRef = useRef<HTMLInputElement | null>(null);
   const [loopTargetMinutes, setLoopTargetMinutes] = useState<15 | 30 | 60>(15);
   const [loopGapSec, setLoopGapSec] = useState<number>(2.5);
   const [loopBgmId, setLoopBgmId] = useState<AmbientBgmId>("none");
@@ -307,12 +311,35 @@ export const MultiTrackTimelineTab: React.FC<MultiTrackTimelineTabProps> = ({
     }
   };
 
+  const handleUploadPassiveLoopFile = async (file: File) => {
+    setLoopError(null);
+    try {
+      const decoded = await decodeUploadedAudioToMonoFloat(file, 24000);
+      const int16 = new Int16Array(decoded.samples.length);
+      for (let i = 0; i < decoded.samples.length; i++) {
+        const v = Math.max(-1, Math.min(1, decoded.samples[i]));
+        int16[i] = v < 0 ? Math.round(v * 32768) : Math.round(v * 32767);
+      }
+      const wavBuf = encodePcmToWavBuffer(int16, 24000);
+      setLoopCustomWavBuffer(wavBuf);
+      setLoopCustomFileName(file.name);
+      setLoopCustomDurationSec(decoded.durationSec);
+      setLoopSourceId("custom_file");
+    } catch {
+      setLoopError(
+        `Không thể đọc file "${file.name}". Hãy chọn định dạng âm thanh hợp lệ (.MP3, .WAV, .M4A, .OGG...).`
+      );
+    }
+  };
+
   const handleGeneratePassiveLoop = async () => {
     setLoopError(null);
     setIsBuildingLoop(true);
     try {
       let sourceBuf: ArrayBuffer | null = null;
-      if (loopSourceId === "current_master") {
+      if (loopSourceId === "custom_file") {
+        sourceBuf = loopCustomWavBuffer;
+      } else if (loopSourceId === "current_master") {
         sourceBuf = masterWavBuffer;
       } else {
         const blob = await loadHistoryAudioBlob(loopSourceId);
@@ -320,7 +347,9 @@ export const MultiTrackTimelineTab: React.FC<MultiTrackTimelineTabProps> = ({
       }
 
       if (!sourceBuf) {
-        setLoopError("Chưa có file âm thanh nguồn. Hãy tạo giọng ở tab Kịch Bản hoặc chọn bản thu từ Lịch Sử.");
+        setLoopError(
+          "Chưa có file âm thanh nguồn. Hãy tải file từ máy, tạo giọng ở tab Kịch Bản hoặc chọn bản thu từ Lịch Sử."
+        );
         return;
       }
 
@@ -784,22 +813,49 @@ export const MultiTrackTimelineTab: React.FC<MultiTrackTimelineTabProps> = ({
               Nhân Bản Thành File Nghe Thụ Động Liên Tục (0 Token)
             </h3>
 
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Chọn bản thu nguồn</label>
-              <select
-                value={loopSourceId}
-                onChange={(e) => setLoopSourceId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[#040D15] border border-cyan-500/35 text-xs text-slate-100"
-              >
-                <option value="current_master" className="bg-[#081622]">
-                  Bản thu Master hiện tại ({masterDurationSec > 0 ? formatTimecode(masterDurationSec) : "Chưa có"})
-                </option>
-                {historyRecords.map((rec) => (
-                  <option key={rec.id} value={rec.id} className="bg-[#081622]">
-                    {rec.fileName} ({formatTimecode(rec.durationSec)})
+            <div className="space-y-2">
+              <label className="block text-[11px] text-slate-400">Chọn bản thu nguồn</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={loopSourceId}
+                  onChange={(e) => setLoopSourceId(e.target.value)}
+                  className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#040D15] border border-cyan-500/35 text-xs text-slate-100"
+                >
+                  <option value="current_master" className="bg-[#081622]">
+                    Bản thu Master hiện tại ({masterDurationSec > 0 ? formatTimecode(masterDurationSec) : "Chưa có"})
                   </option>
-                ))}
-              </select>
+                  {loopCustomFileName && (
+                    <option value="custom_file" className="bg-[#081622]">
+                      File từ máy: {loopCustomFileName} ({formatTimecode(loopCustomDurationSec)})
+                    </option>
+                  )}
+                  {historyRecords.map((rec) => (
+                    <option key={rec.id} value={rec.id} className="bg-[#081622]">
+                      {rec.fileName} ({formatTimecode(rec.durationSec)})
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  ref={loopCustomInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.webm,.opus"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadPassiveLoopFile(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => loopCustomInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#082233] hover:bg-[#0D324A] border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5 text-cyan-300" />
+                  Nạp file từ máy
+                </button>
+              </div>
             </div>
 
             <div>

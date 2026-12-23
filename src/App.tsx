@@ -41,6 +41,7 @@ import {
   loadHistoryMetadataList,
   renameHistoryRecord,
   saveHistoryRecord,
+  updateHistoryCuesRecord,
   updateHistoryScriptRecord,
 } from "./utils/historyStorage";
 import { SirenCrestLogo } from "./components/SirenChrome";
@@ -761,6 +762,28 @@ export default function App() {
     }
   };
 
+  const handleUpdateBaseCues = (nextBaseCues: SubtitleCue[]) => {
+    setBaseCues(nextBaseCues);
+    if (baseDurationSec <= 0) {
+      const fallbackDur =
+        masterDurationSec > 0
+          ? masterDurationSec
+          : nextBaseCues[nextBaseCues.length - 1]?.endSec || 0;
+      if (fallbackDur > 0) {
+        setBaseDurationSec(fallbackDur);
+      }
+    }
+  };
+
+  const handleUpdateHistoryCues = async (id: string, nextCues: SubtitleCue[]) => {
+    const ok = await updateHistoryCuesRecord(id, nextCues);
+    if (ok) {
+      setHistoryRecords((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, cues: nextCues } : r))
+      );
+    }
+  };
+
   const handleLoadHistoryScriptToEditor = (
     record: HistoryRecordMeta,
     scriptOverride?: string
@@ -1088,6 +1111,10 @@ export default function App() {
             playbackTimeSec={playbackTimeSec}
             onDownloadSrt={handleDownloadSrt}
             onDownloadLrc={handleDownloadLrc}
+            onSeekAudio={(timeSec) => {
+              masterDeckRef.current?.seekTo(timeSec, true);
+            }}
+            onUpdateBaseCues={handleUpdateBaseCues}
           />
         )}
 
@@ -1176,6 +1203,8 @@ export default function App() {
                 baseCues={baseCues}
                 baseDurationSec={baseDurationSec}
                 historyRecords={historyRecords}
+                onSyncMasterCues={handleUpdateBaseCues}
+                onUpdateHistoryCues={handleUpdateHistoryCues}
               />
             )}
 

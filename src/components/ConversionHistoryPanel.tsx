@@ -23,6 +23,8 @@ import {
   ChevronUp,
   ChevronDown,
   Volume2,
+  Upload,
+  FileAudio,
 } from "lucide-react";
 import {
   ACOUSTIC_PRESETS,
@@ -30,6 +32,7 @@ import {
   HistoryRecordMeta,
   LANGUAGE_META,
   LanguageCode,
+  SleepExternalTrackMeta,
 } from "../types/studio";
 import {
   convertWavBufferToExportAsync,
@@ -37,9 +40,36 @@ import {
   formatTimecode,
   triggerBlobDownload,
 } from "../utils/audioEngine";
-import { loadHistoryAudioBlob } from "../utils/historyStorage";
+import {
+  clearAllSleepUploadTracks,
+  deleteSleepUploadTrack,
+  loadHistoryAudioBlob,
+  loadSleepUploadBlob,
+  loadSleepUploadMetaList,
+  saveSleepUploadTrack,
+} from "../utils/historyStorage";
 import { generateSrtContent } from "../utils/subtitleExporter";
 import { BronzeFiligreeCorners } from "./SirenChrome";
+
+const SLEEP_QUEUE_STORAGE_KEY = "voxstage_sleep_queue_ids_v1";
+
+function readAudioFileDurationSec(file: Blob): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    const finish = (dur: number) => {
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.src = "";
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(dur) && dur > 0 ? dur : 0);
+    };
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => finish(audio.duration);
+    audio.onerror = () => finish(0);
+    audio.src = url;
+  });
+}
 
 const MAX_EDITABLE_RECENT_SCRIPTS = 10;
 
@@ -103,7 +133,20 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
   // --- #10 Sequential Playlist Queue + Progressive Sleep Fade-Out Timer ---
   const [showQueuePanel, setShowQueuePanel] = useState<boolean>(false);
-  const [queueIds, setQueueIds] = useState<string[]>([]);
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(SLEEP_QUEUE_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [externalSleepTracks, setExternalSleepTracks] = useState<SleepExternalTrackMeta[]>([]);
+  const [externalTracksLoaded, setExternalTracksLoaded] = useState<boolean>(false);
+  const [isDraggingSleepFiles, setIsDraggingSleepFiles] = useState<boolean>(false);
+  const [isUploadingSleepFiles, setIsUploadingSleepFiles] = useState<boolean>(false);
+  const [sleepUploadNotice, setSleepUploadNotice] = useState<string | null>(null);
   const [queueIndex, setQueueIndex] = useState<number>(0);
   const [queueIsPlaying, setQueueIsPlaying] = useState<boolean>(false);
   const [queueLoading, setQueueLoading] = useState<boolean>(false);
@@ -116,6 +159,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
   const queueAudioRef = useRef<HTMLAudioElement | null>(null);
   const queueBlobUrlRef = useRef<string | null>(null);
+  const sleepUploadInputRef = useRef<HTMLInputElement | null>(null);
   const webAudioCtxRef = useRef<AudioContext | null>(null);
   const webAudioGainRef = useRef<GainNode | null>(null);
   const webAudioSourceAttachedRef = useRef<boolean>(false);
@@ -199,14 +243,40 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     };
   }, []);
 
-  // Keep queueIds pruned if records get deleted
+  // Load persisted external sleep uploads from IndexedDB on mount
   useEffect(() => {
-    const existing = new Set(records.map((r) => r.id));
+    let cancelled = false;
+    loadSleepUploadMetaList().then((list) => {
+      if (cancelled) return;
+      setExternalSleepTracks(list);
+      setExternalTracksLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist sleep queue IDs in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(SLEEP_QUEUE_STORAGE_KEY, JSON.stringify(queueIds));
+    } catch {
+      // ignore storage quota
+    }
+  }, [queueIds]);
+
+  // Keep queueIds pruned if records or external tracks get deleted
+  useEffect(() => {
+    if (!externalTracksLoaded) return;
+    const existing = new Set([
+      ...records.map((r) => r.id),
+      ...externalSleepTracks.map((t) => t.id),
+    ]);
     setQueueIds((prev) => {
       const next = prev.filter((id) => existing.has(id));
       return next.length === prev.length ? prev : next;
     });
-  }, [records]);
+  }, [records, externalSleepTracks, externalTracksLoaded]);
 
   const recentEditableIds = useMemo(() => {
     const sortedRecent = [...records]
@@ -269,25 +339,115 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     }
   };
 
-  const queuedRecords = useMemo(() => {
-    const map = new Map(records.map((r) => [r.id, r]));
-    return queueIds.map((id) => map.get(id)).filter((r): r is HistoryRecordMeta => Boolean(r));
-  }, [records, queueIds]);
+  const queuedTracks = useMemo(() => {
+    const recMap = new Map(records.map((r) => [r.id, r]));
+    const extMap = new Map(externalSleepTracks.map((t) => [t.id, t]));
+    const list: {
+      id: string;
+      fileName: string;
+      durationSec: number;
+      sourceType: "history" | "uploaded";
+      byteSize?: number;
+    }[] = [];
+    for (const id of queueIds) {
+      const rec = recMap.get(id);
+      if (rec) {
+        list.push({
+          id: rec.id,
+          fileName: rec.fileName,
+          durationSec: rec.durationSec,
+          sourceType: "history",
+          byteSize: rec.byteSize,
+        });
+        continue;
+      }
+      const ext = extMap.get(id);
+      if (ext) {
+        list.push({
+          id: ext.id,
+          fileName: ext.fileName,
+          durationSec: ext.durationSec,
+          sourceType: "uploaded",
+          byteSize: ext.byteSize,
+        });
+      }
+    }
+    return list;
+  }, [records, externalSleepTracks, queueIds]);
 
-  const activeQueueRecord = queuedRecords[queueIndex] || null;
+  const activeQueueTrack = queuedTracks[queueIndex] || null;
+
+  const handleAddExternalSleepFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setSleepUploadNotice(null);
+    setIsUploadingSleepFiles(true);
+    setShowQueuePanel(true);
+
+    const addedMetas: SleepExternalTrackMeta[] = [];
+    const errors: string[] = [];
+
+    try {
+      for (const file of files) {
+        const isAudio =
+          file.type.startsWith("audio/") ||
+          /\.(mp3|wav|m4a|ogg|aac|flac|webm|opus)$/i.test(file.name);
+        if (!isAudio) {
+          errors.push(`"${file.name}" không phải file âm thanh hợp lệ.`);
+          continue;
+        }
+        const durationSec = await readAudioFileDurationSec(file);
+        const id = `sleep_ext_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const meta: SleepExternalTrackMeta = {
+          id,
+          fileName: file.name,
+          durationSec,
+          byteSize: file.size,
+          mimeType: file.type || "audio/mpeg",
+          createdAt: new Date().toISOString(),
+        };
+        const res = await saveSleepUploadTrack(meta, file);
+        if (res.ok) {
+          addedMetas.push(meta);
+        } else if (res.error) {
+          errors.push(res.error);
+          break;
+        }
+      }
+
+      if (addedMetas.length > 0) {
+        setExternalSleepTracks((prev) => [...prev, ...addedMetas]);
+        setQueueIds((prev) => [...prev, ...addedMetas.map((m) => m.id)]);
+      }
+
+      if (errors.length > 0) {
+        setSleepUploadNotice(errors[0]);
+      } else if (addedMetas.length > 0) {
+        setSleepUploadNotice(
+          `Đã thêm ${addedMetas.length} file âm thanh ngoài vào danh sách phát khi ngủ.`
+        );
+      }
+    } finally {
+      setIsUploadingSleepFiles(false);
+    }
+  };
 
   const playQueueAtIndex = async (idx: number) => {
-    if (queuedRecords.length === 0) return;
-    const bounded = Math.max(0, Math.min(queuedRecords.length - 1, idx));
-    const rec = queuedRecords[bounded];
-    if (!rec) return;
+    if (queuedTracks.length === 0) return;
+    const bounded = Math.max(0, Math.min(queuedTracks.length - 1, idx));
+    const track = queuedTracks[bounded];
+    if (!track) return;
 
     revokeActiveAudio();
     setPlayingId(null);
     setQueueIndex(bounded);
     setQueueLoading(true);
     try {
-      const blob = await loadHistoryAudioBlob(rec.id);
+      const blob =
+        track.sourceType === "uploaded"
+          ? await loadSleepUploadBlob(track.id)
+          : await loadHistoryAudioBlob(track.id);
       if (!blob || !queueAudioRef.current) return;
       if (queueBlobUrlRef.current) {
         URL.revokeObjectURL(queueBlobUrlRef.current);
@@ -309,7 +469,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   };
 
   const toggleQueuePlayPause = async () => {
-    if (queuedRecords.length === 0) return;
+    if (queuedTracks.length === 0) return;
     const el = queueAudioRef.current;
     if (!el) return;
     if (queueIsPlaying) {
@@ -323,15 +483,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       setQueueIsPlaying(true);
       return;
     }
-    await playQueueAtIndex(queueIndex < queuedRecords.length ? queueIndex : 0);
+    await playQueueAtIndex(queueIndex < queuedTracks.length ? queueIndex : 0);
   };
 
   const handleQueueEnded = () => {
-    if (queuedRecords.length === 0) {
+    if (queuedTracks.length === 0) {
       setQueueIsPlaying(false);
       return;
     }
-    if (queueIndex + 1 < queuedRecords.length) {
+    if (queueIndex + 1 < queuedTracks.length) {
       void playQueueAtIndex(queueIndex + 1);
     } else if (queueLoop) {
       void playQueueAtIndex(0);
@@ -569,7 +729,35 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             }`}
           >
             <Moon className="w-3.5 h-3.5 text-amber-300" />
-            Hàng đợi ngủ ({queuedRecords.length})
+            Hàng đợi ngủ ({queuedTracks.length})
+          </button>
+
+          <input
+            ref={sleepUploadInputRef}
+            type="file"
+            multiple
+            accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.webm,.opus"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleAddExternalSleepFiles(e.target.files);
+              }
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={isUploadingSleepFiles}
+            onClick={() => sleepUploadInputRef.current?.click()}
+            title="Chọn một hoặc nhiều file âm thanh từ máy (.MP3, .WAV, .M4A...) để thêm vào danh sách phát khi ngủ"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#082233] hover:bg-[#0D324A] border border-cyan-400/45 text-xs font-semibold text-cyan-100 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isUploadingSleepFiles ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 text-cyan-300" />
+            )}
+            Nạp audio vào ngủ
           </button>
 
           {filteredRecords.length > 0 && (
@@ -596,22 +784,48 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
       {/* #10 SEQUENTIAL PLAYLIST QUEUE + SLEEP TIMER (FADE-OUT) PANEL */}
       {showQueuePanel && (
-        <div className="relative z-10 rounded-xl bg-[#05121E]/95 border border-cyan-400/40 p-4 space-y-4">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingSleepFiles(true);
+          }}
+          onDragLeave={() => setIsDraggingSleepFiles(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingSleepFiles(false);
+            if (e.dataTransfer.files?.length) {
+              void handleAddExternalSleepFiles(e.dataTransfer.files);
+            }
+          }}
+          className={`relative z-10 rounded-xl bg-[#05121E]/95 border p-4 space-y-4 transition-all ${
+            isDraggingSleepFiles ? "border-emerald-400 ring-2 ring-emerald-400/50" : "border-cyan-400/40"
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
             <div>
               <h3 className="text-sm font-bold text-cyan-100 flex items-center gap-2">
                 <ListMusic className="w-4 h-4 text-emerald-300" />
-                Hàng Đợi Phát Nối Tiếp &amp; Hẹn Giờ Ngủ Fade-Out ({queuedRecords.length} bài)
+                Hàng Đợi Phát Nối Tiếp &amp; Hẹn Giờ Ngủ Fade-Out ({queuedTracks.length} bài)
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Phát nối tiếp nhiều bản thu liên hoàn và tự động nhỏ dần âm lượng êm ái trước khi tắt hẳn khi ngủ.
+                Phát nối tiếp cả bản thu phòng thu lẫn file âm thanh bạn tự gửi (.MP3, .WAV, .M4A...), có lặp danh sách và nhỏ dần âm lượng khi ngủ.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={queuedRecords.length === 0 || queueLoading}
+                disabled={isUploadingSleepFiles}
+                onClick={() => sleepUploadInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <FileAudio className="w-3.5 h-3.5 text-cyan-300" />
+                + Thêm file âm thanh ngoài
+              </button>
+
+              <button
+                type="button"
+                disabled={queuedTracks.length === 0 || queueLoading}
                 onClick={() => void playQueueAtIndex(Math.max(0, queueIndex - 1))}
                 className="p-2 rounded-lg bg-[#081C2B] border border-slate-700 text-slate-200 hover:border-cyan-400/50 cursor-pointer disabled:opacity-40"
                 title="Bài trước"
@@ -621,9 +835,9 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
               <button
                 type="button"
-                disabled={queuedRecords.length === 0 || queueLoading}
+                disabled={queuedTracks.length === 0 || queueLoading}
                 onClick={toggleQueuePlayPause}
-                className="siren-cta-glow inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#03131A] cursor-pointer disabled:opacity-40"
+                className="siren-cta-glow inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#03131A] cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {queueLoading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -637,8 +851,8 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
               <button
                 type="button"
-                disabled={queuedRecords.length === 0 || queueLoading}
-                onClick={() => void playQueueAtIndex((queueIndex + 1) % Math.max(1, queuedRecords.length))}
+                disabled={queuedTracks.length === 0 || queueLoading}
+                onClick={() => void playQueueAtIndex((queueIndex + 1) % Math.max(1, queuedTracks.length))}
                 className="p-2 rounded-lg bg-[#081C2B] border border-slate-700 text-slate-200 hover:border-cyan-400/50 cursor-pointer disabled:opacity-40"
                 title="Bài tiếp theo"
               >
@@ -648,7 +862,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setQueueLoop((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   queueLoop
                     ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
                     : "bg-[#081C2B] border-slate-700 text-slate-400"
@@ -658,15 +872,17 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                 Lặp danh sách
               </button>
 
-              {queuedRecords.length > 0 && (
+              {queuedTracks.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     stopQueueAudio();
                     setQueueIds([]);
+                    setExternalSleepTracks([]);
+                    void clearAllSleepUploadTracks();
                     setQueueIndex(0);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1A1219] border border-rose-400/35 text-xs font-semibold text-rose-200 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1A1219] border border-rose-400/35 text-xs font-semibold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Xóa hết
                 </button>
@@ -674,19 +890,44 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             </div>
           </div>
 
+          {sleepUploadNotice && (
+            <div className="rounded-lg bg-[#071D29] border border-cyan-500/35 px-3 py-2 text-xs text-cyan-100 flex items-center justify-between gap-2">
+              <span>{sleepUploadNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSleepUploadNotice(null)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                aria-label="Đóng thông báo"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Left: Queue Tracklist */}
-            <div className="lg:col-span-7 space-y-2 max-h-[210px] overflow-y-auto pr-1">
-              {queuedRecords.length === 0 ? (
-                <div className="p-5 rounded-lg bg-[#040D15] border border-dashed border-slate-700 text-xs text-slate-400 text-center">
-                  Bấm nút <span className="text-cyan-300 font-semibold">+ Hàng đợi</span> ở bất kỳ bản thu nào bên dưới để xếp vào danh sách phát nối tiếp.
+            <div className="lg:col-span-7 space-y-2 max-h-[240px] overflow-y-auto pr-1">
+              {queuedTracks.length === 0 ? (
+                <div className="p-5 rounded-lg bg-[#040D15] border border-dashed border-cyan-500/35 text-xs text-slate-400 text-center space-y-2.5">
+                  <p>
+                    Bấm <span className="text-cyan-300 font-semibold">+ Hàng đợi</span> ở bản thu bên dưới, hoặc kéo thả / chọn file âm thanh (.MP3, .WAV, .M4A...) từ máy vào đây.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isUploadingSleepFiles}
+                    onClick={() => sleepUploadInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Chọn file âm thanh từ máy (nhiều file)
+                  </button>
                 </div>
               ) : (
-                queuedRecords.map((rec, idx) => {
+                queuedTracks.map((track, idx) => {
                   const isCurrent = idx === queueIndex;
                   return (
                     <div
-                      key={rec.id}
+                      key={track.id}
                       className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
                         isCurrent
                           ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-100"
@@ -701,9 +942,12 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                         <span className="font-mono text-[11px] text-cyan-300 tabular-nums shrink-0">
                           #{idx + 1}
                         </span>
-                        <span className="font-semibold truncate">{rec.fileName}</span>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          ({formatTimecode(rec.durationSec)})
+                        <span className="font-semibold truncate">{track.fileName}</span>
+                        <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                          · {track.sourceType === "uploaded" ? "File gửi lên" : "Phòng thu"} ·{" "}
+                          <span className="font-mono">
+                            {track.durationSec > 0 ? formatTimecode(track.durationSec) : "--:--"}
+                          </span>
                         </span>
                       </button>
 
@@ -719,7 +963,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={idx === queuedRecords.length - 1}
+                          disabled={idx === queuedTracks.length - 1}
                           onClick={() => moveQueueItem(idx, 1)}
                           className="p-1 text-slate-400 hover:text-cyan-200 disabled:opacity-30 cursor-pointer"
                           title="Đưa xuống"
@@ -730,7 +974,13 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                           type="button"
                           onClick={() => {
                             if (isCurrent && queueIsPlaying) stopQueueAudio();
-                            setQueueIds((prev) => prev.filter((id) => id !== rec.id));
+                            setQueueIds((prev) => prev.filter((id) => id !== track.id));
+                            if (track.sourceType === "uploaded") {
+                              setExternalSleepTracks((prev) =>
+                                prev.filter((t) => t.id !== track.id)
+                              );
+                              void deleteSleepUploadTrack(track.id);
+                            }
                           }}
                           className="p-1 text-slate-400 hover:text-rose-300 cursor-pointer"
                           title="Gỡ khỏi hàng đợi"
@@ -829,9 +1079,9 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                 </span>
               </div>
 
-              {activeQueueRecord && (
+              {activeQueueTrack && (
                 <div className="text-[11px] text-slate-300 truncate">
-                  Đang nạp: <span className="text-emerald-200 font-semibold">{activeQueueRecord.fileName}</span>
+                  Đang nạp: <span className="text-emerald-200 font-semibold">{activeQueueTrack.fileName}</span>
                 </div>
               )}
             </div>

@@ -9,6 +9,9 @@ import {
   Pause,
   Check,
   Sparkles,
+  Pencil,
+  Upload,
+  AlertCircle,
 } from "lucide-react";
 import {
   ACOUSTIC_CATEGORY_LABELS,
@@ -21,9 +24,14 @@ import {
   VoiceId,
   VoiceSynthesisMode,
 } from "../types/studio";
-import { computeScaledCues } from "../utils/subtitleExporter";
+import {
+  computeScaledCues,
+  parseSrtToCues,
+  scaleEditedCuesBackToBase,
+} from "../utils/subtitleExporter";
 import { formatTimecode } from "../utils/audioEngine";
 import { BronzeFiligreeCorners, MiniSirenWave } from "./SirenChrome";
+import { SrtSyncEditor } from "./SrtSyncEditor";
 
 /**
  * TAB 2: Dàn Diễn Viên — Full Multi-Character Casting Desk (supports 3+ distinct roles!)
@@ -228,6 +236,8 @@ export const MasterAcousticSubtitleTab: React.FC<{
   playbackTimeSec: number;
   onDownloadSrt: () => void;
   onDownloadLrc: () => void;
+  onSeekAudio?: (timeSec: number) => void;
+  onUpdateBaseCues?: (nextBaseCues: SubtitleCue[]) => void;
 }> = ({
   acousticPreset,
   onChangeAcousticPreset,
@@ -237,9 +247,38 @@ export const MasterAcousticSubtitleTab: React.FC<{
   playbackTimeSec,
   onDownloadSrt,
   onDownloadLrc,
+  onSeekAudio,
+  onUpdateBaseCues,
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<"all" | AcousticPresetCategory>("all");
+  const [isEditingSrt, setIsEditingSrt] = useState<boolean>(false);
+  const [selectedCueIdx, setSelectedCueIdx] = useState<number>(0);
+  const [srtImportError, setSrtImportError] = useState<string | null>(null);
+  const srtImportInputRef = useRef<HTMLInputElement | null>(null);
+
   const scaledCues = computeScaledCues(cues, baseDurationSec, masterDurationSec);
+
+  const handleScaledCuesChange = (nextScaledCues: SubtitleCue[]) => {
+    if (!onUpdateBaseCues) return;
+    const nextBase = scaleEditedCuesBackToBase(nextScaledCues, baseDurationSec, masterDurationSec);
+    onUpdateBaseCues(nextBase);
+  };
+
+  const handleImportExternalSrt = async (file: File) => {
+    setSrtImportError(null);
+    try {
+      const content = await file.text();
+      const parsed = parseSrtToCues(content);
+      if (parsed.length === 0) {
+        setSrtImportError(`Không tìm thấy câu phụ đề hợp lệ trong "${file.name}".`);
+        return;
+      }
+      handleScaledCuesChange(parsed);
+      setIsEditingSrt(true);
+    } catch {
+      setSrtImportError(`Không thể đọc tệp "${file.name}".`);
+    }
+  };
 
   const visiblePresets = ACOUSTIC_PRESETS.filter(
     (p) => categoryFilter === "all" || p.category === categoryFilter
@@ -343,7 +382,7 @@ export const MasterAcousticSubtitleTab: React.FC<{
         </div>
       </section>
 
-      {/* Right: Synchronized Subtitle Timeline (.SRT / .LRC) */}
+      {/* Right: Synchronized Subtitle Timeline (.SRT / .LRC) & Manual Sync Editor */}
       <section className="lg:col-span-6 relative siren-abyss-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
           <div>
@@ -352,16 +391,54 @@ export const MasterAcousticSubtitleTab: React.FC<{
               Phụ Đề Đồng Bộ Thời Gian (.SRT / .LRC)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Tự động căn chỉnh mốc thời gian theo tốc độ nói hiện tại để ghép thẳng vào CapCut, Premiere hoặc YouTube.
+              Bấm vào từng câu để tua nhanh âm thanh, hoặc bật Chỉnh sửa .SRT để cân lại mốc thời gian và lời thoại.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onUpdateBaseCues && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSrt((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                    isEditingSrt
+                      ? "bg-emerald-500/25 border-emerald-400/55 text-emerald-100"
+                      : "bg-[#082233] hover:bg-[#0E324B] border-cyan-400/45 text-cyan-100"
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {isEditingSrt ? "Xong & Đồng bộ" : "Chỉnh sửa .SRT"}
+                </button>
+
+                <input
+                  ref={srtImportInputRef}
+                  type="file"
+                  accept=".srt,.vtt,.lrc,text/plain"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImportExternalSrt(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => srtImportInputRef.current?.click()}
+                  title="Nạp file .SRT từ máy để thay thế và đồng bộ với âm thanh Master"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#051420] hover:bg-[#0B2336] border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5 text-cyan-300" />
+                  Nạp .SRT
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               disabled={scaledCues.length === 0}
               onClick={onDownloadSrt}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-xs font-semibold text-amber-100 cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-xs font-semibold text-amber-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               Tải .SRT
@@ -370,7 +447,7 @@ export const MasterAcousticSubtitleTab: React.FC<{
               type="button"
               disabled={scaledCues.length === 0}
               onClick={onDownloadLrc}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               Tải .LRC
@@ -378,38 +455,66 @@ export const MasterAcousticSubtitleTab: React.FC<{
           </div>
         </div>
 
-        <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-          {scaledCues.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400 rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/25">
-              Hãy tạo bản thu ở tab Kịch Bản để sinh mốc thời gian phụ đề đồng bộ (.SRT / .LRC).
-            </div>
-          ) : (
-            scaledCues.map((cue) => {
-              const isActive =
-                playbackTimeSec > 0 &&
-                playbackTimeSec >= cue.startSec &&
-                playbackTimeSec <= cue.endSec + 0.15;
-              return (
-                <div
-                  key={cue.index}
-                  className={`rounded-xl border px-3.5 py-2.5 flex items-start gap-3 transition-colors ${
-                    isActive
-                      ? "bg-emerald-950/60 border-emerald-400/60"
-                      : "bg-[#061522]/80 border-slate-800"
-                  }`}
-                >
-                  <div className="font-mono text-[11px] text-cyan-300 tabular-nums shrink-0 pt-0.5">
-                    {formatTimecode(cue.startSec)} → {formatTimecode(cue.endSec)}
-                  </div>
-                  <div className="min-w-0 flex-1 text-xs">
-                    <span className="font-bold text-amber-200 mr-1.5">[{cue.speakerName}]</span>
-                    <span className="text-slate-200">{cue.text}</span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+        {srtImportError && (
+          <div className="rounded-xl bg-rose-950/60 border border-rose-400/45 px-3 py-2 flex items-start gap-2 text-xs text-rose-100">
+            <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <span>{srtImportError}</span>
+          </div>
+        )}
+
+        {isEditingSrt && onUpdateBaseCues ? (
+          <SrtSyncEditor
+            cues={scaledCues}
+            playbackTimeSec={playbackTimeSec}
+            selectedIndex={selectedCueIdx}
+            onSelectIndex={setSelectedCueIdx}
+            onSeekAudio={(sec) => onSeekAudio?.(sec)}
+            onChangeCues={handleScaledCuesChange}
+            maxListHeightClass="max-h-[380px]"
+          />
+        ) : (
+          <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+            {scaledCues.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400 rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/25">
+                Hãy tạo bản thu ở tab Kịch Bản hoặc bấm "Nạp .SRT" để sinh mốc thời gian phụ đề đồng bộ (.SRT / .LRC).
+              </div>
+            ) : (
+              scaledCues.map((cue, idx) => {
+                const isActive =
+                  playbackTimeSec > 0 &&
+                  playbackTimeSec >= cue.startSec &&
+                  playbackTimeSec <= cue.endSec + 0.15;
+                return (
+                  <button
+                    key={`${cue.index}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCueIdx(idx);
+                      onSeekAudio?.(cue.startSec);
+                    }}
+                    title="Bấm để phát từ mốc thời gian câu này"
+                    className={`w-full text-left rounded-xl border px-3.5 py-2.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-emerald-950/60 border-emerald-400/60"
+                        : "bg-[#061522]/80 border-slate-800 hover:border-cyan-500/45"
+                    }`}
+                  >
+                    <div className="font-mono text-[11px] text-cyan-300 tabular-nums shrink-0 pt-0.5 flex items-center gap-1.5">
+                      <Play className="w-3 h-3 text-cyan-300/80 shrink-0" />
+                      <span>
+                        {formatTimecode(cue.startSec)} → {formatTimecode(cue.endSec)}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1 text-xs">
+                      <span className="font-bold text-amber-200 mr-1.5">[{cue.speakerName}]</span>
+                      <span className="text-slate-200">{cue.text}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
       </section>
     </div>
   );
