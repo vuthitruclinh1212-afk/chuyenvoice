@@ -1007,6 +1007,14 @@ export default function App() {
                 : "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
           }}
         />
+        {/* Translucent dark vignette overlay: darker at outer edges, fading lighter toward center */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse 75% 70% at 50% 48%, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.42) 52%, rgba(0, 0, 0, 0.74) 84%, rgba(0, 0, 0, 0.86) 100%)",
+          }}
+        />
       </div>
 
       {/* TẦNG 1 HEADER (60px): Siren Harp Crest Left | Frosted Sea-Glass Pill Nav Center | Counter & Quick CTA Right */}
