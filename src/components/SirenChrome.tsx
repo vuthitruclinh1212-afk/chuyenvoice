@@ -59,6 +59,40 @@ export const TidalFiligreeCorners: React.FC = () => (
 export const BronzeFiligreeCorners: React.FC<{ subtle?: boolean }> = () => <TidalFiligreeCorners />;
 
 /**
+ * Ornate antique-gold scrollwork corner filigree matching the Nocturnal Orbital Actor Dossier.
+ */
+export const GoldDossierCorners: React.FC = () => (
+  <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-[inherit]">
+    {/* Top-Left */}
+    <svg className="absolute -top-0.5 -left-0.5 w-14 h-14 text-[#e6d3a7]" viewBox="0 0 64 64" fill="none">
+      <path d="M5 34V11C5 7.5 7.5 5 11 5H34" stroke="currentColor" strokeWidth="1.25" opacity="0.85" />
+      <path d="M10 24C10 14 14 10 24 10" stroke="currentColor" strokeWidth="1" opacity="0.65" />
+      <path d="M13 13C17 7 24 9 20 15C16 19 8 17 13 13Z" stroke="currentColor" strokeWidth="0.9" opacity="0.7" />
+      <circle cx="9.5" cy="9.5" r="2" fill="#faf0d7" />
+    </svg>
+    {/* Top-Right */}
+    <svg className="absolute -top-0.5 -right-0.5 w-14 h-14 text-[#e6d3a7]" viewBox="0 0 64 64" fill="none">
+      <path d="M59 34V11C59 7.5 56.5 5 53 5H30" stroke="currentColor" strokeWidth="1.25" opacity="0.85" />
+      <path d="M54 24C54 14 50 10 40 10" stroke="currentColor" strokeWidth="1" opacity="0.65" />
+      <path d="M51 13C47 7 40 9 44 15C48 19 56 17 51 13Z" stroke="currentColor" strokeWidth="0.9" opacity="0.7" />
+      <circle cx="54.5" cy="9.5" r="2" fill="#faf0d7" />
+    </svg>
+    {/* Bottom-Left */}
+    <svg className="absolute -bottom-0.5 -left-0.5 w-14 h-14 text-[#e6d3a7]" viewBox="0 0 64 64" fill="none">
+      <path d="M5 30V53C5 56.5 7.5 59 11 59H34" stroke="currentColor" strokeWidth="1.25" opacity="0.85" />
+      <path d="M10 40C10 50 14 54 24 54" stroke="currentColor" strokeWidth="1" opacity="0.65" />
+      <circle cx="9.5" cy="54.5" r="2" fill="#faf0d7" />
+    </svg>
+    {/* Bottom-Right */}
+    <svg className="absolute -bottom-0.5 -right-0.5 w-14 h-14 text-[#e6d3a7]" viewBox="0 0 64 64" fill="none">
+      <path d="M59 30V53C59 56.5 56.5 59 53 59H30" stroke="currentColor" strokeWidth="1.25" opacity="0.85" />
+      <path d="M54 40C54 50 50 54 40 54" stroke="currentColor" strokeWidth="1" opacity="0.65" />
+      <circle cx="54.5" cy="54.5" r="2" fill="#faf0d7" />
+    </svg>
+  </div>
+);
+
+/**
  * Bioluminescent mini symmetric waveform glyph for Cast nodes & Dialogue Track cards.
  */
 export const MiniSirenWave: React.FC<{

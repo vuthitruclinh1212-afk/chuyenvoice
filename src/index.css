@@ -310,7 +310,72 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tidal-crystal-float,
-  .tidal-ray-pulse {
+  .tidal-ray-pulse,
+  .orbital-star-twinkle {
     animation: none;
   }
+}
+
+/* ==================== ORBITAL CAST CONSTELLATION ==================== */
+.nacre-medallion-ring {
+  background: conic-gradient(
+    from 28deg,
+    #fffdf7 0deg,
+    #d5f1f8 38deg,
+    #f1e2ff 78deg,
+    #fbf2db 118deg,
+    #bfeef9 162deg,
+    #ebd9ff 208deg,
+    #fff7e2 252deg,
+    #cbeff8 304deg,
+    #f7e8ff 338deg,
+    #fffdf7 360deg
+  );
+  border: 1.5px solid rgba(247, 232, 194, 0.85);
+  box-shadow:
+    0 0 46px rgba(103, 232, 249, 0.34),
+    0 0 88px rgba(196, 181, 253, 0.18),
+    0 0 18px rgba(249, 238, 212, 0.45),
+    inset 0 3px 9px rgba(255, 255, 255, 0.96),
+    inset 0 -4px 12px rgba(56, 108, 134, 0.52);
+}
+
+.siren-dossier-card {
+  background: linear-gradient(
+    180deg,
+    rgba(6, 22, 36, 0.74) 0%,
+    rgba(4, 15, 26, 0.86) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(224, 198, 140, 0.44);
+  box-shadow:
+    0 24px 64px rgba(1, 8, 16, 0.72),
+    0 0 30px rgba(94, 234, 212, 0.08),
+    inset 0 1px 0 rgba(250, 240, 215, 0.24),
+    inset 0 0 24px rgba(6, 28, 46, 0.6);
+}
+
+.orbital-satellite-orb {
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), filter 0.28s ease;
+  filter: drop-shadow(0 0 16px rgba(103, 232, 249, 0.32));
+}
+.orbital-satellite-orb:hover {
+  transform: scale(1.09) translateY(-2px);
+  filter: drop-shadow(0 0 26px rgba(250, 240, 215, 0.65));
+}
+
+@keyframes orbitalTwinkle {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.12) rotate(8deg);
+    opacity: 1;
+  }
+}
+
+.orbital-star-twinkle {
+  animation: orbitalTwinkle 4.5s ease-in-out infinite;
 }

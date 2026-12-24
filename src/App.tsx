@@ -51,8 +51,8 @@ import { TidalHarpWorkspace } from "./components/TidalHarpWorkspace";
 import { ScriptOrchestratorPanel } from "./components/ScriptOrchestratorPanel";
 import { MasterDeckHandle, MasterExportDeck } from "./components/MasterExportDeck";
 import { ConversionHistoryPanel } from "./components/ConversionHistoryPanel";
+import { OrbitalCastConstellation } from "./components/OrbitalCastConstellation";
 import {
-  CastDirectoryTab,
   MasterAcousticSubtitleTab,
   VoiceVaultTab,
 } from "./components/SecondaryStudioTabs";
@@ -979,7 +979,7 @@ export default function App() {
       style={{ isolation: "isolate" }}
       className="relative bg-[#071e30] text-[#f4fbff] flex flex-col min-h-screen overflow-x-hidden"
     >
-      {/* TẦNG 0 (z-0): Luminous Sunlit Underwater Amphitheater Stage + Subtle GPU Parallax */}
+      {/* TẦNG 0 (z-0): Luminous Sunlit Underwater Amphitheater Stage (or Nocturnal Ocean God-Rays for Cast Tab) */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div
           ref={bgParallaxRef}
@@ -987,18 +987,24 @@ export default function App() {
           style={{ transform: "translate3d(0px, 0px, 0) scale(1.03)" }}
         >
           <img
-            src={SIREN_ASSETS.amphitheaterBg}
+            src={activeTab === "cast" ? SIREN_ASSETS.nocturnalCastBg : SIREN_ASSETS.amphitheaterBg}
             alt=""
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover object-center brightness-[1.06] contrast-[1.03] saturate-[1.08] select-none"
+            className={`w-full h-full object-cover object-center select-none transition-all duration-500 ${
+              activeTab === "cast"
+                ? "brightness-[1.08] contrast-[1.05] saturate-[1.1]"
+                : "brightness-[1.06] contrast-[1.03] saturate-[1.08]"
+            }`}
           />
         </div>
-        {/* Luminous turquoise skylight wash from top + soft readability gradient at bottom */}
+        {/* Luminous turquoise skylight wash + volumetric god-rays from top-center */}
         <div
-          className="absolute inset-0"
+          className="absolute inset-0 transition-opacity duration-500"
           style={{
             background:
-              "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
+              activeTab === "cast"
+                ? "radial-gradient(ellipse 58% 48% at 44% 0%, rgba(165, 243, 252, 0.34) 0%, rgba(56, 189, 248, 0.14) 44%, transparent 78%), linear-gradient(180deg, rgba(4, 24, 38, 0.08) 0%, rgba(4, 20, 34, 0.14) 62%, rgba(2, 12, 22, 0.42) 100%)"
+                : "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
           }}
         />
       </div>
@@ -1188,8 +1194,10 @@ export default function App() {
         )}
 
         {activeTab === "cast" && (
-          <CastDirectoryTab
+          <OrbitalCastConstellation
             characters={parsedScript.characters}
+            tracks={parsedScript.tracks}
+            estimatedTotalSec={parsedScript.estimatedTotalSec}
             voiceMode={voiceMode}
             onChangeVoiceMode={setVoiceMode}
             maleVoice={maleVoice}
@@ -1200,7 +1208,22 @@ export default function App() {
             onChangeSingleVoice={setSingleVoice}
             onAssignCharacterVoice={handleAssignCharacterVoice}
             onToggleCharacterGender={handleToggleCharacterGender}
+            onAddRoleTemplate={handleAddRoleTemplate}
+            selectedEmotionIdx={selectedEmotionIdx}
+            onChangeEmotionIdx={setSelectedEmotionIdx}
+            globalSpeed={globalSpeed}
+            onChangeGlobalSpeed={setGlobalSpeed}
+            globalPitch={globalPitch}
+            onChangeGlobalPitch={setGlobalPitch}
+            pauseBetweenMs={pauseBetweenMs}
+            acousticPreset={acousticPreset}
             estimatedApiCalls={parsedScript.estimatedApiCalls}
+            masterAudioUrl={masterAudioUrl}
+            masterDurationSec={masterDurationSec}
+            baseDurationSec={baseDurationSec}
+            cues={baseCues}
+            isGenerating={isGenerating}
+            onGenerateVoice={handleGenerateVoice}
             onBackToScript={() => setActiveTab("script")}
           />
         )}
