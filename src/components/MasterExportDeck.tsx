@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -7,14 +7,11 @@ import {
   Check,
   Loader2,
   Subtitles,
-  Wand2,
-  Waves,
-  Upload,
+  RotateCcw,
+  RotateCw,
+  Repeat,
 } from "lucide-react";
 import {
-  ACOUSTIC_CATEGORY_LABELS,
-  ACOUSTIC_PRESETS,
-  AcousticPresetCategory,
   AcousticPresetId,
   AmbientBgmId,
   ExportQualityKey,
@@ -22,10 +19,8 @@ import {
   SubtitleCue,
   VoiceSynthesisMode,
 } from "../types/studio";
-import { AMBIENT_BGM_LIBRARY, getBuiltinBgmWavBuffer } from "../utils/ambientSfxEngine";
 import { formatTimecode } from "../utils/audioEngine";
 import { computeScaledCues } from "../utils/subtitleExporter";
-import { BronzeFiligreeCorners } from "./SirenChrome";
 
 export interface MasterDeckHandle {
   togglePlayPause: () => void;
@@ -73,11 +68,13 @@ interface MasterExportDeckProps {
   onPlaybackTimeUpdate?: (timeSec: number) => void;
 }
 
-const SHADOWING_STEPS: { value: number; mode: ShadowingMuteMode; label: string }[] = [
-  { value: 0, mode: "off", label: "Tắt" },
-  { value: 1, mode: "mute_male", label: "Tắt Nam" },
-  { value: 2, mode: "mute_female", label: "Tắt Nữ" },
-];
+interface AudioAnalyserGraph {
+  audioEl: HTMLAudioElement;
+  ctx: AudioContext;
+  source: MediaElementAudioSourceNode;
+  analyser: AnalyserNode;
+  freqData: Uint8Array<ArrayBuffer>;
+}
 
 export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckProps>(
   (
@@ -91,24 +88,6 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
       onChangeFileName,
       exportQuality,
       onChangeExportQuality,
-      globalSpeed,
-      onChangeGlobalSpeed,
-      globalPitch,
-      onChangeGlobalPitch,
-      pauseBetweenMs,
-      onChangePauseBetweenMs,
-      shadowingMute,
-      onChangeShadowingMute,
-      acousticPreset,
-      onChangeAcousticPreset,
-      bgmId,
-      onChangeBgmId,
-      bgmVolume,
-      onChangeBgmVolume,
-      autoDucking,
-      onChangeAutoDucking,
-      customBgmName,
-      onUploadCustomBgm,
       isExporting,
       savedJustNow,
       onSaveToHistory,
@@ -117,647 +96,578 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
       hasSubtitles,
       cues = [],
       baseDurationSec = 0,
-      voiceMode = "auto_multi",
       onPlaybackTimeUpdate,
     },
     ref
   ) => {
     const audioRef = useRef<HTMLAudioElement | null>(null);
-    const bgmFileInputRef = useRef<HTMLInputElement | null>(null);
+    const audioGraphRef = useRef<AudioAnalyserGraph | null>(null);
+    const waveContainerRef = useRef<HTMLDivElement | null>(null);
+    const ribbonCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const isScrubbingRef = useRef(false);
+
     const lastPlaybackRef = useRef<{ time: number; duration: number; wasPlaying: boolean }>({
       time: 0,
       duration: 0,
       wasPlaying: false,
     });
     const pendingRestoreTimeRef = useRef<{ time: number; resume: boolean } | null>(null);
+
     const [isPlaying, setIsPlaying] = useState(false);
+    const [isLooping, setIsLooping] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(masterDurationSec);
-    const [isPreviewingBgm, setIsPreviewingBgm] = useState(false);
-    const bgmPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
-    const bgmPreviewUrlRef = useRef<string | null>(null);
 
-    const stopBgmPreview = () => {
-      if (bgmPreviewAudioRef.current) {
-        bgmPreviewAudioRef.current.pause();
-        bgmPreviewAudioRef.current.src = "";
-        bgmPreviewAudioRef.current = null;
+    const ensureAudioAnalyser = (): AudioAnalyserGraph | null => {
+      const audioEl = audioRef.current;
+      if (!audioEl) return null;
+      if (audioGraphRef.current && audioGraphRef.current.audioEl === audioEl) {
+        if (audioGraphRef.current.ctx.state === "suspended") {
+          audioGraphRef.current.ctx.resume().catch(() => {});
+        }
+        return audioGraphRef.current;
       }
-      if (bgmPreviewUrlRef.current) {
-        URL.revokeObjectURL(bgmPreviewUrlRef.current);
-        bgmPreviewUrlRef.current = null;
+      if (audioGraphRef.current) {
+        audioGraphRef.current.ctx.close().catch(() => {});
+        audioGraphRef.current = null;
       }
-      setIsPreviewingBgm(false);
-    };
-
-    const toggleBgmPreview = () => {
-      if (bgmId === "none" || bgmId === "custom") return;
-      if (isPreviewingBgm) {
-        stopBgmPreview();
-        return;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return null;
+        const ctx = new AudioCtx();
+        const source = ctx.createMediaElementSource(audioEl);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.8;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        const freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        const graph: AudioAnalyserGraph = { audioEl, ctx, source, analyser, freqData };
+        audioGraphRef.current = graph;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        return graph;
+      } catch {
+        return null;
       }
-      stopBgmPreview();
-      const wav = getBuiltinBgmWavBuffer(bgmId, 24000);
-      const blob = new Blob([wav], { type: "audio/wav" });
-      const url = URL.createObjectURL(blob);
-      bgmPreviewUrlRef.current = url;
-      const audio = new Audio(url);
-      audio.loop = true;
-      audio.volume = Math.min(1, Math.max(0.2, bgmVolume * 2.2));
-      bgmPreviewAudioRef.current = audio;
-      audio.onended = () => stopBgmPreview();
-      audio.play().then(() => setIsPreviewingBgm(true)).catch(() => stopBgmPreview());
     };
 
     useEffect(() => {
-      return () => stopBgmPreview();
-    }, [bgmId]);
+      setDuration(masterDurationSec);
+    }, [masterDurationSec]);
 
-  useEffect(() => {
-    setDuration(masterDurationSec);
-  }, [masterDurationSec]);
-
-  useEffect(() => {
-    const prev = lastPlaybackRef.current;
-    // Preserve playhead position seamlessly when user toggles Luyện nói / Pitch / Acoustic Preset on same track
-    const canPreservePosition =
-      prev.time > 0.2 &&
-      prev.duration > 0 &&
-      masterDurationSec > 0 &&
-      Math.abs(masterDurationSec - prev.duration) < 2.0;
-
-    if (canPreservePosition) {
-      pendingRestoreTimeRef.current = {
-        time: Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)),
-        resume: prev.wasPlaying,
-      };
-      setCurrentTime(Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)));
-    } else {
-      pendingRestoreTimeRef.current = null;
-      setIsPlaying(false);
-      setCurrentTime(0);
+    useEffect(() => {
       if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
+        audioRef.current.loop = isLooping;
       }
-      lastPlaybackRef.current = { time: 0, duration: masterDurationSec, wasPlaying: false };
-    }
-  }, [masterAudioUrl]);
+    }, [isLooping, masterAudioUrl]);
 
-  const togglePlay = () => {
-    const audio = audioRef.current;
-    if (!audio || !masterAudioUrl) return;
-    if (audio.paused) {
-      audio.play().catch((e) => console.warn("Playback error:", e));
-    } else {
-      audio.pause();
-    }
-  };
+    useEffect(() => {
+      const prev = lastPlaybackRef.current;
+      const canPreservePosition =
+        prev.time > 0.2 &&
+        prev.duration > 0 &&
+        masterDurationSec > 0 &&
+        Math.abs(masterDurationSec - prev.duration) < 2.0;
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      togglePlayPause: togglePlay,
-      seekBy: (deltaSec: number) => {
-        const audio = audioRef.current;
-        if (!audio || !hasAudio || duration <= 0) return;
-        const nextSec = Math.max(0, Math.min(duration, audio.currentTime + deltaSec));
-        audio.currentTime = nextSec;
-        setCurrentTime(nextSec);
-        onPlaybackTimeUpdate?.(nextSec);
-      },
-      seekTo: (timeSec: number, autoPlay = true) => {
-        const audio = audioRef.current;
-        if (!audio || !hasAudio || duration <= 0) return;
-        const clamped = Math.max(0, Math.min(duration, timeSec));
-        audio.currentTime = clamped;
-        setCurrentTime(clamped);
-        onPlaybackTimeUpdate?.(clamped);
-        if (autoPlay && audio.paused) {
-          audio.play().catch((e) => console.warn("Playback error:", e));
+      if (canPreservePosition) {
+        pendingRestoreTimeRef.current = {
+          time: Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)),
+          resume: prev.wasPlaying,
+        };
+        setCurrentTime(Math.min(prev.time, Math.max(0, masterDurationSec - 0.1)));
+      } else {
+        pendingRestoreTimeRef.current = null;
+        setIsPlaying(false);
+        setCurrentTime(0);
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.currentTime = 0;
         }
-      },
-    }),
-    [hasAudio, duration, masterAudioUrl]
-  );
+        lastPlaybackRef.current = { time: 0, duration: masterDurationSec, wasPlaying: false };
+      }
+    }, [masterAudioUrl]);
 
-  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    const audio = audioRef.current;
-    if (!audio || !hasAudio || duration <= 0) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetSec = ratio * duration;
-    audio.currentTime = targetSec;
-    setCurrentTime(targetSec);
-    onPlaybackTimeUpdate?.(targetSec);
-  };
+    useEffect(() => {
+      return () => {
+        if (audioGraphRef.current) {
+          audioGraphRef.current.ctx.close().catch(() => {});
+          audioGraphRef.current = null;
+        }
+      };
+    }, []);
 
-  const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+    const togglePlay = () => {
+      const audio = audioRef.current;
+      if (!audio || !masterAudioUrl) return;
+      if (audio.paused) {
+        ensureAudioAnalyser();
+        audio.play().catch((e) => console.warn("Playback error:", e));
+      } else {
+        audio.pause();
+      }
+    };
 
-  // Placeholder subtle uniform waveform before first synthesis
-  const displayPeaks =
-    waveformPeaks.length > 0
-      ? waveformPeaks
-      : Array.from({ length: 84 }, (_, i) => {
-          const wave = Math.abs(Math.sin(i * 0.34)) * 0.5 + Math.abs(Math.cos(i * 0.19)) * 0.25;
-          return Math.max(0.1, Math.min(0.85, wave));
+    const seekByDelta = (deltaSec: number) => {
+      const audio = audioRef.current;
+      if (!audio || !hasAudio || duration <= 0) return;
+      const nextSec = Math.max(0, Math.min(duration, audio.currentTime + deltaSec));
+      audio.currentTime = nextSec;
+      setCurrentTime(nextSec);
+      onPlaybackTimeUpdate?.(nextSec);
+    };
+
+    const seekToExact = (timeSec: number, autoPlay = true) => {
+      const audio = audioRef.current;
+      if (!audio || !hasAudio || duration <= 0) return;
+      const clamped = Math.max(0, Math.min(duration, timeSec));
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+      onPlaybackTimeUpdate?.(clamped);
+      if (autoPlay && audio.paused) {
+        ensureAudioAnalyser();
+        audio.play().catch((e) => console.warn("Playback error:", e));
+      }
+    };
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        togglePlayPause: togglePlay,
+        seekBy: seekByDelta,
+        seekTo: seekToExact,
+      }),
+      [hasAudio, duration, masterAudioUrl]
+    );
+
+    const seekFromClientX = (clientX: number) => {
+      const audio = audioRef.current;
+      const container = waveContainerRef.current;
+      if (!audio || !container || !hasAudio || duration <= 0) return;
+      const rect = container.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const targetSec = ratio * duration;
+      audio.currentTime = targetSec;
+      setCurrentTime(targetSec);
+      onPlaybackTimeUpdate?.(targetSec);
+    };
+
+    const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+    const scaledCues = useMemo(
+      () => computeScaledCues(cues, baseDurationSec, duration || masterDurationSec),
+      [cues, baseDurationSec, duration, masterDurationSec]
+    );
+
+    // Pick up to 4 evenly-spaced milestone pearl markers along the timeline (prioritizing SFX & character turns)
+    const timelineNodes = useMemo(() => {
+      if (!hasAudio || duration <= 0 || scaledCues.length === 0) return [];
+      const picks: { id: string; ratio: number; timeSec: number; label: string }[] = [];
+      const sfxOrTurns = scaledCues.filter((c) => !c.muted);
+      const step = Math.max(1, Math.floor(sfxOrTurns.length / 4));
+      for (let i = 0; i < sfxOrTurns.length && picks.length < 4; i += step) {
+        const c = sfxOrTurns[i];
+        const ratio = Math.max(0.06, Math.min(0.94, c.startSec / Math.max(0.1, duration)));
+        const tagText = c.isSfx ? c.text.replace(/[[\]]/g, "") : c.speakerName;
+        picks.push({
+          id: `${c.index}-${c.startSec}`,
+          ratio,
+          timeSec: c.startSec,
+          label: `${formatTimecode(c.startSec)} [${tagText}]`,
         });
-
-  const scaledCues = computeScaledCues(cues, baseDurationSec, duration || masterDurationSec);
-  const distinctRoles = new Set(
-    scaledCues.map((c) => (c.isTitle ? "title" : c.characterKey === "narrator" ? "narrator" : c.gender))
-  );
-  const isSingleRoleTrack = voiceMode === "single" || distinctRoles.size <= 1;
-
-  const resolveBarColor = (posRatio: number, isPlayed: boolean): string => {
-    if (!hasAudio || scaledCues.length === 0) {
-      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.38)";
-    }
-
-    // Single-voice / single-role script => 1 clean unified color across the whole waveform
-    if (isSingleRoleTrack) {
-      const onlyCue = scaledCues[0];
-      if (onlyCue?.gender === "female" && onlyCue.characterKey !== "narrator") {
-        return isPlayed ? "#C084FC" : "rgba(168, 85, 247, 0.42)";
       }
-      if (onlyCue?.characterKey !== "narrator" && !onlyCue?.isTitle) {
-        return isPlayed ? "#00FFB2" : "rgba(16, 185, 129, 0.42)";
+      return picks;
+    }, [hasAudio, duration, scaledCues]);
+
+    // Bioluminescent Dual-Ribbon Sine Wave Canvas (matching bottom horizon of reference image)
+    useEffect(() => {
+      const canvas = ribbonCanvasRef.current;
+      if (!canvas) return;
+
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+
+      let rafId = 0;
+      let disposed = false;
+
+      const syncSize = () => {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const w = Math.round(rect.width * dpr);
+          const h = Math.round(rect.height * dpr);
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+        }
+      };
+
+      syncSize();
+      const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncSize) : null;
+      ro?.observe(canvas);
+
+      const drawRibbonWave = (nowMs: number) => {
+        if (disposed) return;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        const w = canvas.width;
+        const h = canvas.height;
+        if (w <= 0 || h <= 0) {
+          if (!reducedMotion) rafId = requestAnimationFrame(drawRibbonWave);
+          return;
+        }
+
+        ctx.clearRect(0, 0, w, h);
+        const midY = h * 0.54;
+        const t = reducedMotion ? 0 : nowMs * 0.0018;
+
+        let freqBins: Uint8Array | null = null;
+        if (isPlaying && audioGraphRef.current) {
+          audioGraphRef.current.analyser.getByteFrequencyData(audioGraphRef.current.freqData);
+          freqBins = audioGraphRef.current.freqData;
+        }
+
+        const liveRatio =
+          duration > 0 && audioRef.current
+            ? Math.min(1, audioRef.current.currentTime / duration)
+            : progressRatio;
+
+        // Center horizon guide line
+        ctx.strokeStyle = "rgba(186, 230, 253, 0.25)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, midY);
+        ctx.lineTo(w, midY);
+        ctx.stroke();
+
+        const sampleAmp = (xRatio: number, harmonicPhase: number) => {
+          let peak = 0.28;
+          if (waveformPeaks.length > 0) {
+            const idx = Math.min(
+              waveformPeaks.length - 1,
+              Math.floor(xRatio * waveformPeaks.length)
+            );
+            peak = Math.max(0.14, waveformPeaks[idx] ?? 0.28);
+          } else {
+            peak =
+              0.24 +
+              0.22 * Math.abs(Math.sin(xRatio * Math.PI * 5 + t * 0.5)) +
+              0.12 * Math.abs(Math.cos(xRatio * Math.PI * 9 - t * 0.35));
+          }
+          if (isPlaying && freqBins && freqBins.length > 0) {
+            const bIdx = Math.min(freqBins.length - 1, Math.floor(xRatio * freqBins.length * 0.6));
+            const liveEnergy = freqBins[bIdx] / 255;
+            peak = Math.min(1, peak * 0.65 + liveEnergy * 0.55);
+          }
+          const envelope = Math.sin(xRatio * Math.PI); // taper nicely at left/right edges
+          const wave = Math.sin(xRatio * Math.PI * 7.5 + harmonicPhase + t * 1.15);
+          return peak * (0.35 + 0.65 * envelope) * wave * (h * 0.42);
+        };
+
+        // Draw 2 glowing ribbon waves (Aqua + Lavender) + subtle inner filament
+        const ribbons = [
+          { phase: 0, colorA: "#67e8f9", colorB: "#a5f3fc", width: 2.2, alpha: 0.92 },
+          { phase: Math.PI * 0.85, colorA: "#c4b5fd", colorB: "#e9d5ff", width: 1.9, alpha: 0.85 },
+          { phase: Math.PI * 1.45, colorA: "#ffffff", colorB: "#bae6fd", width: 1.0, alpha: 0.45 },
+        ];
+
+        const steps = 160;
+        for (const r of ribbons) {
+          const grad = ctx.createLinearGradient(0, 0, w, 0);
+          grad.addColorStop(0, "rgba(103,232,249,0.12)");
+          grad.addColorStop(0.2, r.colorA);
+          grad.addColorStop(0.5, r.colorB);
+          grad.addColorStop(0.8, r.colorA);
+          grad.addColorStop(1, "rgba(196,181,253,0.12)");
+
+          ctx.save();
+          ctx.globalAlpha = r.alpha;
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = r.width;
+          ctx.shadowColor = r.colorA;
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          for (let s = 0; s <= steps; s++) {
+            const xr = s / steps;
+            const x = xr * w;
+            const y = midY + sampleAmp(xr, r.phase);
+            if (s === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Playhead glow line when audio exists
+        if (hasAudio) {
+          const headX = Math.max(2, Math.min(w - 2, liveRatio * w));
+          const pGrad = ctx.createLinearGradient(0, 0, 0, h);
+          pGrad.addColorStop(0, "rgba(255,255,255,0.2)");
+          pGrad.addColorStop(0.5, "#ffffff");
+          pGrad.addColorStop(1, "rgba(103,232,249,0.2)");
+          ctx.strokeStyle = pGrad;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(headX, 4);
+          ctx.lineTo(headX, h - 4);
+          ctx.stroke();
+        }
+
+        if (!reducedMotion && (isPlaying || !hasAudio)) {
+          rafId = requestAnimationFrame(drawRibbonWave);
+        }
+      };
+
+      drawRibbonWave(performance.now());
+      if (!reducedMotion && (isPlaying || !hasAudio)) {
+        rafId = requestAnimationFrame(drawRibbonWave);
       }
-      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.42)";
-    }
 
-    // Multi-role script => map each bar truthfully to the real speaker at that timestamp
-    const barTime = posRatio * Math.max(0.1, duration || masterDurationSec);
-    const activeCue = scaledCues.find((c) => barTime >= c.startSec && barTime <= c.endSec);
-    if (!activeCue) {
-      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.32)";
-    }
-    const isCueMuted =
-      !activeCue.isTitle &&
-      ((shadowingMute === "mute_male" && activeCue.gender === "male") ||
-        (shadowingMute === "mute_female" && activeCue.gender === "female"));
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(rafId);
+        ro?.disconnect();
+      };
+    }, [hasAudio, isPlaying, waveformPeaks, progressRatio, duration]);
 
-    if (isCueMuted) {
-      return isPlayed ? "rgba(148, 163, 184, 0.35)" : "rgba(71, 85, 105, 0.25)";
-    }
+    const extLabel = exportQuality === "wav_lossless" ? "WAV 24k" : "MP3";
 
-    if (activeCue.isTitle) {
-      return isPlayed ? "#FBBF24" : "rgba(251, 191, 36, 0.45)";
-    }
-    if (activeCue.characterKey === "narrator") {
-      return isPlayed ? "#38BDF8" : "rgba(56, 189, 248, 0.45)";
-    }
-    if (activeCue.gender === "female") {
-      return isPlayed ? "#C084FC" : "rgba(168, 85, 247, 0.45)";
-    }
-    return isPlayed ? "#00FFB2" : "rgba(16, 185, 129, 0.45)";
-  };
+    return (
+      <section
+        aria-label="Sóng âm cầu vồng thủy triều và Xuất bản thu"
+        className="relative px-2 sm:px-4 pt-2 pb-3 bg-gradient-to-t from-[#051828]/92 via-[#072136]/70 to-transparent border-t border-[rgba(165,243,252,0.2)] backdrop-blur-md"
+      >
+        {/* Hidden HTML Audio Element */}
+        {masterAudioUrl && (
+          <audio
+            ref={audioRef}
+            src={masterAudioUrl}
+            onPlay={() => {
+              ensureAudioAnalyser();
+              setIsPlaying(true);
+              lastPlaybackRef.current.wasPlaying = true;
+            }}
+            onPause={() => {
+              setIsPlaying(false);
+              lastPlaybackRef.current.wasPlaying = false;
+            }}
+            onEnded={() => {
+              setIsPlaying(false);
+              setCurrentTime(0);
+              lastPlaybackRef.current = { time: 0, duration, wasPlaying: false };
+              onPlaybackTimeUpdate?.(0);
+            }}
+            onLoadedMetadata={(e) => {
+              const el = e.currentTarget;
+              el.loop = isLooping;
+              const d = el.duration;
+              if (Number.isFinite(d) && d > 0) {
+                setDuration(d);
+                lastPlaybackRef.current.duration = d;
+              }
+              const restore = pendingRestoreTimeRef.current;
+              if (restore) {
+                pendingRestoreTimeRef.current = null;
+                const safeT = Math.min(
+                  restore.time,
+                  Math.max(0, (Number.isFinite(d) && d > 0 ? d : duration) - 0.1)
+                );
+                el.currentTime = safeT;
+                setCurrentTime(safeT);
+                lastPlaybackRef.current.time = safeT;
+                if (restore.resume) {
+                  ensureAudioAnalyser();
+                  el.play().catch(() => setIsPlaying(false));
+                }
+              }
+            }}
+            onTimeUpdate={(e) => {
+              const t = e.currentTarget.currentTime;
+              setCurrentTime(t);
+              lastPlaybackRef.current.time = t;
+              onPlaybackTimeUpdate?.(t);
+            }}
+          />
+        )}
 
-  const shadowingSliderVal =
-    shadowingMute === "mute_male" ? 1 : shadowingMute === "mute_female" ? 2 : 0;
-  const shadowingLabel =
-    SHADOWING_STEPS.find((s) => s.mode === shadowingMute)?.label || "Tắt";
-
-  const extLabel = exportQuality === "wav_lossless" ? ".WAV" : ".MP3";
-
-  return (
-    <section className="relative siren-bronze-panel rounded-2xl px-4 sm:px-6 pt-7 pb-5 mt-2">
-      <BronzeFiligreeCorners />
-
-      {/* Ornate Arched Top Plaque straddling the bronze border (exact match to mockup) */}
-      <div className="absolute -top-4 left-1/2 -translate-x-1/2 z-20">
-        <div className="px-6 py-1 rounded-full bg-gradient-to-b from-[#172834] to-[#0A1722] border border-[#D4AF37]/65 shadow-[0_4px_18px_rgba(0,0,0,0.6)]">
-          <span className="font-crest text-xs sm:text-[13px] font-semibold tracking-[0.14em] text-[#F5E7C8] uppercase whitespace-nowrap">
-            Bàn Trộn Âm Thanh Master
-          </span>
-        </div>
-      </div>
-
-      {/* Hidden HTML Audio Element */}
-      {masterAudioUrl && (
-        <audio
-          ref={audioRef}
-          src={masterAudioUrl}
-          onPlay={() => {
-            setIsPlaying(true);
-            lastPlaybackRef.current.wasPlaying = true;
+        {/* LUMINOUS DUAL-RIBBON WAVEFORM + PEARL TIMELINE MARKERS */}
+        <div
+          ref={waveContainerRef}
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            if (!hasAudio) return;
+            isScrubbingRef.current = true;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            seekFromClientX(e.clientX);
           }}
-          onPause={() => {
-            setIsPlaying(false);
-            lastPlaybackRef.current.wasPlaying = false;
+          onPointerMove={(e) => {
+            if (!isScrubbingRef.current) return;
+            seekFromClientX(e.clientX);
           }}
-          onEnded={() => {
-            setIsPlaying(false);
-            setCurrentTime(0);
-            lastPlaybackRef.current = { time: 0, duration, wasPlaying: false };
-            onPlaybackTimeUpdate?.(0);
-          }}
-          onLoadedMetadata={(e) => {
-            const el = e.currentTarget;
-            const d = el.duration;
-            if (Number.isFinite(d) && d > 0) {
-              setDuration(d);
-              lastPlaybackRef.current.duration = d;
-            }
-            const restore = pendingRestoreTimeRef.current;
-            if (restore) {
-              pendingRestoreTimeRef.current = null;
-              const safeT = Math.min(restore.time, Math.max(0, (Number.isFinite(d) && d > 0 ? d : duration) - 0.1));
-              el.currentTime = safeT;
-              setCurrentTime(safeT);
-              lastPlaybackRef.current.time = safeT;
-              if (restore.resume) {
-                el.play().catch(() => setIsPlaying(false));
+          onPointerUp={(e) => {
+            if (isScrubbingRef.current) {
+              isScrubbingRef.current = false;
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore
               }
             }
           }}
-          onTimeUpdate={(e) => {
-            const t = e.currentTarget.currentTime;
-            setCurrentTime(t);
-            lastPlaybackRef.current.time = t;
-            onPlaybackTimeUpdate?.(t);
+          onPointerCancel={() => {
+            isScrubbingRef.current = false;
           }}
-        />
-      )}
+          role="slider"
+          aria-label="Thanh tua sóng âm thanh"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(currentTime)}
+          tabIndex={0}
+          className={`relative max-w-[1440px] mx-auto h-[68px] select-none touch-none ${
+            hasAudio ? "cursor-pointer" : "opacity-80"
+          }`}
+        >
+          <canvas ref={ribbonCanvasRef} className="w-full h-full block" />
 
-      <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-        {/* Left: Glowing Siren Play Orb + Tabular Timecode */}
-        <div className="lg:col-span-2 flex lg:flex-col items-center justify-center gap-3">
-          <button
-            type="button"
-            disabled={!hasAudio || isProcessingDsp}
-            onClick={togglePlay}
-            aria-label={isPlaying ? "Tạm dừng" : "Phát bản thu"}
-            className="siren-play-orb relative w-16 h-16 rounded-full flex items-center justify-center text-cyan-100 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            {/* Outer subtle bioluminescent ring */}
-            <span
-              className={`pointer-events-none absolute -inset-1.5 rounded-full border border-cyan-400/25 ${
-                isPlaying ? "animate-pulse border-emerald-400/55" : ""
-              }`}
-            />
-            {isProcessingDsp ? (
-              <Loader2 className="w-6 h-6 animate-spin text-cyan-200" />
-            ) : isPlaying ? (
-              <Pause className="w-6 h-6 fill-current" />
-            ) : (
-              <Play className="w-6 h-6 fill-current ml-0.5" />
-            )}
-          </button>
-
-          <div className="text-center">
-            <div className="font-mono text-xs sm:text-[13px] text-cyan-100 tabular-nums">
-              <span>{formatTimecode(currentTime)}</span>
-              <span className="text-slate-500"> / {formatTimecode(duration)}</span>
-            </div>
-            {isProcessingDsp && (
-              <div className="text-[10px] text-emerald-300 mt-0.5">Đang xử lý DSP...</div>
-            )}
-          </div>
+          {/* Interactive Pearl Cue Markers along the ribbon wave */}
+          {timelineNodes.map((node) => (
+            <button
+              key={node.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                seekToExact(node.timeSec, true);
+              }}
+              style={{ left: `${node.ratio * 100}%` }}
+              className="absolute top-1.5 -translate-x-1/2 flex flex-col items-center gap-1 group cursor-pointer"
+              title={`Tua đến ${node.label}`}
+            >
+              <span className="px-2 py-0.5 rounded bg-[#0b2b42]/85 border border-[rgba(165,243,252,0.32)] text-[10px] font-mono text-[#e0f2fe] group-hover:border-[#67e8f9] whitespace-nowrap">
+                {node.label}
+              </span>
+              <span className="w-3 h-3 rounded-full bg-[radial-gradient(circle_at_35%_30%,#fff_0%,#dff7ff_55%,#67e8f9_100%)] border border-white/90 shadow-[0_0_12px_#67e8f9]" />
+            </button>
+          ))}
         </div>
 
-        {/* Center: Interactive Data-Driven Waveform + 4 DSP Sliders + Acoustic Presets */}
-        <div className="lg:col-span-7 space-y-3.5">
-          {/* Interactive Symmetric Waveform Scrubber */}
-          <div
-            onClick={handleSeek}
-            role="slider"
-            aria-label="Thanh tua sóng âm thanh"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(duration)}
-            aria-valuenow={Math.round(currentTime)}
-            tabIndex={0}
-            className={`relative h-16 rounded-xl bg-[#05101A]/90 border border-cyan-500/25 px-3 flex items-center overflow-hidden select-none ${
-              hasAudio ? "cursor-pointer hover:border-cyan-400/45" : "opacity-60"
-            }`}
-          >
-            {/* Center axis line */}
-            <div className="absolute left-0 right-0 top-1/2 h-px bg-cyan-400/15" />
-
-            {/* Symmetric spectrum bars colored truthfully by active speaker */}
-            <div className="w-full h-12 flex items-center justify-between gap-[2px]">
-              {displayPeaks.map((peak, i) => {
-                const posRatio = i / Math.max(1, displayPeaks.length - 1);
-                const isPlayed = hasAudio && posRatio <= progressRatio;
-                const barColor = resolveBarColor(posRatio, isPlayed);
-
-                const heightPct = Math.max(12, Math.round(peak * 100));
-                return (
-                  <span
-                    key={i}
-                    style={{
-                      height: `${heightPct}%`,
-                      backgroundColor: barColor,
-                      boxShadow: isPlayed ? `0 0 8px ${barColor}` : undefined,
-                    }}
-                    className="flex-1 rounded-full transition-colors duration-75"
-                  />
-                );
-              })}
-            </div>
-
-            {/* Luminous Playhead Cursor */}
-            {hasAudio && (
-              <div
-                style={{ left: `${progressRatio * 100}%` }}
-                className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_12px_#00FFB2]"
-              />
-            )}
-          </div>
-
-          {/* 4 DSP Controls in 4-column ergonomic grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {/* 1. Speed */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300">Tốc độ:</span>
-                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                  {globalSpeed.toFixed(2)}x
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.5}
-                max={2.0}
-                step={0.05}
-                value={globalSpeed}
-                onChange={(e) => onChangeGlobalSpeed(parseFloat(e.target.value))}
-                className="siren-slider w-full"
-              />
-            </div>
-
-            {/* 2. Pitch */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300">Cao độ:</span>
-                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                  {globalPitch > 0 ? `+${globalPitch}` : globalPitch} st
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-6}
-                max={6}
-                step={1}
-                value={globalPitch}
-                onChange={(e) => onChangeGlobalPitch(parseInt(e.target.value, 10))}
-                className="siren-slider w-full"
-              />
-            </div>
-
-            {/* 3. Pause between sentences (fully wired to Web Worker DSP!) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300 truncate">Nghỉ giữa câu:</span>
-                <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                  {pauseBetweenMs === 0 ? "Tự nhiên" : `+${pauseBetweenMs}ms`}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1200}
-                step={50}
-                value={pauseBetweenMs}
-                onChange={(e) => onChangePauseBetweenMs(parseInt(e.target.value, 10))}
-                className="siren-slider w-full"
-              />
-            </div>
-
-            {/* 4. Shadowing Mute Mode */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300 truncate">Luyện nói:</span>
-                <span
-                  className={`font-mono font-semibold tabular-nums ${
-                    shadowingMute === "off" ? "text-slate-300" : "text-amber-300"
-                  }`}
-                >
-                  {shadowingLabel}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={1}
-                value={shadowingSliderVal}
-                onChange={(e) => {
-                  const v = parseInt(e.target.value, 10);
-                  onChangeShadowingMute(SHADOWING_STEPS[v]?.mode || "off");
-                }}
-                title="Tự do tắt tiếng vai Nam hoặc vai Nữ trực tiếp trên bản thu có sẵn (0 Token · không cần tạo lại)"
-                className="siren-slider w-full"
-              />
-            </div>
-          </div>
-
-          {/* 0-Token Web Audio Acoustic Studio Preset Selector (14 Themes) */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 shrink-0">
-              <Wand2 className="w-3 h-3 text-emerald-300" />
-              Chủ đề âm học ({ACOUSTIC_PRESETS.length}):
-            </span>
-
-            <select
-              aria-label="Chọn chủ đề âm học bàn trộn Master"
-              value={acousticPreset}
-              onChange={(e) => onChangeAcousticPreset(e.target.value as AcousticPresetId)}
-              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 focus:outline-none focus:border-emerald-300 cursor-pointer"
+        {/* BOTTOM TRANSPORT & EXPORT BAR */}
+        <div className="max-w-[1440px] mx-auto pt-1.5 flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Loop + Compact filename */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsLooping((v) => !v)}
+              aria-pressed={isLooping}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-mono transition-colors cursor-pointer ${
+                isLooping
+                  ? "bg-[#67e8f9]/22 border-[#67e8f9] text-[#f4fbff]"
+                  : "bg-[#09253b]/80 border-[rgba(165,243,252,0.28)] text-[#bfe3f2] hover:text-white"
+              }`}
             >
-              {(["studio", "space", "fx"] as AcousticPresetCategory[]).map((cat) => (
-                <optgroup key={cat} label={ACOUSTIC_CATEGORY_LABELS[cat]} className="bg-[#081622] text-slate-300">
-                  {ACOUSTIC_PRESETS.filter((p) => p.category === cat).map((preset) => (
-                    <option key={preset.id} value={preset.id} className="bg-[#081622] text-slate-100">
-                      {preset.name} ({preset.shortLabel})
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-
-            <span className="text-[11px] text-slate-400 truncate max-w-[340px]" title={ACOUSTIC_PRESETS.find((p) => p.id === acousticPreset)?.description}>
-              {ACOUSTIC_PRESETS.find((p) => p.id === acousticPreset)?.description}
-            </span>
-          </div>
-
-          {/* 0-Token Ambient/BGM Mixer + Sidechain Auto-Ducking */}
-          <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-cyan-500/15 text-[11px]">
-            <span className="inline-flex items-center gap-1 text-slate-300 shrink-0">
-              <Waves className="w-3.5 h-3.5 text-cyan-300" />
-              Nhạc nền (0 Token):
-            </span>
-
-            <select
-              aria-label="Chọn nhạc nền hoặc âm thanh môi trường"
-              value={bgmId}
-              onChange={(e) => {
-                const next = e.target.value as AmbientBgmId;
-                onChangeBgmId(next);
-                if (next === "custom" && !customBgmName) {
-                  bgmFileInputRef.current?.click();
-                }
-              }}
-              className="px-2.5 py-1 rounded-lg bg-[#061522] border border-cyan-500/35 text-[11px] font-semibold text-cyan-100 focus:outline-none cursor-pointer max-w-[260px]"
-            >
-              <option value="none" className="bg-[#081622] text-slate-100">
-                Không nhạc nền
-              </option>
-              <optgroup label="Âm nhạc & Nhịp điệu" className="bg-[#081622] text-emerald-300">
-                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "music").map((b) => (
-                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
-                    {b.label}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Thiên nhiên & Thời tiết" className="bg-[#081622] text-cyan-300">
-                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "nature").map((b) => (
-                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
-                    {b.label}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Tập trung & Đời sống" className="bg-[#081622] text-amber-300">
-                {AMBIENT_BGM_LIBRARY.filter((b) => b.category === "focus").map((b) => (
-                  <option key={b.id} value={b.id} className="bg-[#081622] text-slate-100">
-                    {b.label}
-                  </option>
-                ))}
-              </optgroup>
-              <option value="custom" className="bg-[#081622] text-slate-100">
-                Tải file âm thanh riêng...
-              </option>
-            </select>
-
-            {bgmId !== "none" && bgmId !== "custom" && (
-              <button
-                type="button"
-                onClick={toggleBgmPreview}
-                title={AMBIENT_BGM_LIBRARY.find((b) => b.id === bgmId)?.description}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  isPreviewingBgm
-                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100"
-                    : "bg-[#081D2C] hover:bg-[#0E2C42] border-cyan-500/35 text-cyan-200"
-                }`}
-              >
-                {isPreviewingBgm ? (
-                  <>
-                    <Pause className="w-3 h-3" />
-                    Dừng thử
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3 h-3" />
-                    Nghe thử
-                  </>
-                )}
-              </button>
-            )}
+              <Repeat className="w-3 h-3" />
+              Lặp
+            </button>
 
             <input
-              ref={bgmFileInputRef}
-              type="file"
-              accept="audio/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadCustomBgm(f);
-                e.target.value = "";
-              }}
+              type="text"
+              aria-label="Tên tệp âm thanh xuất ra"
+              value={fileName}
+              onChange={(e) => onChangeFileName(e.target.value)}
+              placeholder="ten-ban-thu"
+              className="w-32 sm:w-44 px-3 py-1 rounded-full bg-[#09253b]/80 border border-[rgba(165,243,252,0.28)] text-[11px] font-mono text-[#f4fbff] placeholder:text-[#8bbad0] focus:outline-none focus:border-[#67e8f9]"
             />
+          </div>
+
+          {/* Center: -5s | Luminous PLAY (00:00 / 00:00) | +5s */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!hasAudio || isProcessingDsp}
+              onClick={() => seekByDelta(-5)}
+              aria-label="Lùi 5 giây"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#09253b]/85 hover:bg-[#103857] border border-[rgba(165,243,252,0.3)] text-[11px] font-mono text-[#e0f2fe] cursor-pointer disabled:opacity-45"
+            >
+              <RotateCcw className="w-3 h-3" />
+              5s
+            </button>
 
             <button
               type="button"
-              onClick={() => bgmFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#081D2C] hover:bg-[#0E2C42] border border-slate-600/70 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!hasAudio || isProcessingDsp}
+              onClick={togglePlay}
+              className="inline-flex items-center gap-2 px-5 py-1.5 rounded-full bg-gradient-to-r from-[#0e3957]/95 via-[#144b70]/95 to-[#164266]/95 hover:brightness-115 border border-[#a5f3fc]/60 shadow-[0_0_20px_rgba(103,232,249,0.35)] text-xs font-mono font-semibold text-[#f4fbff] cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums"
             >
-              <Upload className="w-3 h-3 text-emerald-300" />
-              {customBgmName ? customBgmName.slice(0, 18) : "Chèn file nhạc"}
+              {isProcessingDsp ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#67e8f9]" />
+                  <span>Đang xử lý DSP...</span>
+                </>
+              ) : isPlaying ? (
+                <>
+                  <Pause className="w-3.5 h-3.5 text-[#67e8f9] fill-current" />
+                  <span>
+                    TẠM DỪNG ({formatTimecode(currentTime)} / {formatTimecode(duration)})
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 text-[#67e8f9] fill-current" />
+                  <span>
+                    PHÁT ({formatTimecode(currentTime)} / {formatTimecode(duration)})
+                  </span>
+                </>
+              )}
             </button>
 
-            {bgmId !== "none" && (
-              <>
-                <div className="flex items-center gap-1.5 min-w-[125px]">
-                  <span className="text-slate-400">Âm lượng:</span>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.6}
-                    step={0.05}
-                    value={bgmVolume}
-                    onChange={(e) => onChangeBgmVolume(parseFloat(e.target.value))}
-                    className="siren-slider w-16"
-                  />
-                  <span className="font-mono text-cyan-200 tabular-nums">
-                    {Math.round(bgmVolume * 100)}%
-                  </span>
-                </div>
-
-                <label
-                  className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer select-none whitespace-nowrap shrink-0"
-                  title="Tự động giảm âm lượng nhạc nền khi giọng đọc cất lên và tăng nhẹ lại trong khoảng nghỉ"
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoDucking}
-                    onChange={(e) => onChangeAutoDucking(e.target.checked)}
-                    className="accent-emerald-400 rounded cursor-pointer"
-                  />
-                  <span>Tự giảm âm khi đọc</span>
-                </label>
-              </>
-            )}
+            <button
+              type="button"
+              disabled={!hasAudio || isProcessingDsp}
+              onClick={() => seekByDelta(5)}
+              aria-label="Tới 5 giây"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#09253b]/85 hover:bg-[#103857] border border-[rgba(165,243,252,0.3)] text-[11px] font-mono text-[#e0f2fe] cursor-pointer disabled:opacity-45"
+            >
+              5s
+              <RotateCw className="w-3 h-3" />
+            </button>
           </div>
-          {bgmId !== "none" && (
-            <div className="text-[10.5px] text-slate-400">
-              {AMBIENT_BGM_LIBRARY.find((b) => b.id === bgmId)?.description}
-            </div>
-          )}
-        </div>
 
-        {/* Right: Filename + Quality Format + Save / SRT / Single Master Download */}
-        <div className="lg:col-span-3 space-y-2">
-          <input
-            type="text"
-            aria-label="Tên tệp âm thanh xuất ra"
-            value={fileName}
-            onChange={(e) => onChangeFileName(e.target.value)}
-            placeholder="chuyen-tau-dem-mua-thu"
-            className="w-full px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
-          />
+          {/* Right: Quality + Save + SRT + Export */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Chọn định dạng xuất file"
+              value={exportQuality}
+              onChange={(e) => onChangeExportQuality(e.target.value as ExportQualityKey)}
+              className="px-2.5 py-1 rounded-full bg-[#09253b]/85 border border-[rgba(165,243,252,0.3)] text-[11px] text-[#f4fbff] focus:outline-none focus:border-[#67e8f9] cursor-pointer"
+            >
+              <option value="mp3_320" className="bg-[#0a263c]">
+                MP3 320k
+              </option>
+              <option value="mp3_192" className="bg-[#0a263c]">
+                MP3 192k
+              </option>
+              <option value="wav_lossless" className="bg-[#0a263c]">
+                WAV 24kHz
+              </option>
+            </select>
 
-          <select
-            aria-label="Chọn định dạng và chất lượng xuất file"
-            value={exportQuality}
-            onChange={(e) => onChangeExportQuality(e.target.value as ExportQualityKey)}
-            className="w-full px-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs font-medium text-slate-200 focus:outline-none focus:border-emerald-400 cursor-pointer"
-          >
-            <option value="mp3_320" className="bg-[#081622]">
-              MP3 · 320 kbps (Cao cấp)
-            </option>
-            <option value="mp3_192" className="bg-[#081622]">
-              MP3 · 192 kbps (Chuẩn nhẹ)
-            </option>
-            <option value="wav_lossless" className="bg-[#081622]">
-              WAV · 24kHz (Lossless gốc)
-            </option>
-          </select>
-
-          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={!hasAudio || isProcessingDsp}
               onClick={onSaveToHistory}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#091D2C] hover:bg-[#102C42] border border-slate-600/60 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#09253b]/85 hover:bg-[#103857] border border-[rgba(165,243,252,0.3)] text-[11px] font-medium text-[#f4fbff] whitespace-nowrap cursor-pointer disabled:opacity-45"
             >
               {savedJustNow ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  <Check className="w-3 h-3 text-[#67e8f9]" />
                   Đã lưu
                 </>
               ) : (
                 <>
-                  <Save className="w-3.5 h-3.5 text-cyan-300" />
+                  <Save className="w-3 h-3 text-[#a5f3fc]" />
                   Lưu
                 </>
               )}
@@ -767,35 +677,30 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
               type="button"
               disabled={!hasSubtitles}
               onClick={onDownloadSrt}
-              title="Tải phụ đề đồng bộ thời gian (.SRT)"
-              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-[#091D2C] hover:bg-[#102C42] border border-slate-600/60 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#09253b]/85 hover:bg-[#103857] border border-[rgba(165,243,252,0.3)] text-[11px] font-medium text-[#f4fbff] whitespace-nowrap cursor-pointer disabled:opacity-45"
             >
-              <Subtitles className="w-3.5 h-3.5" />
+              <Subtitles className="w-3 h-3 text-[#c4b5fd]" />
               SRT
             </button>
 
-            {/* Single Master Download CTA */}
             <button
               type="button"
               disabled={!hasAudio || isExporting || isProcessingDsp}
               onClick={onDownloadMaster}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-[#134E5E] to-[#1D6F72] hover:from-[#176174] hover:to-[#228588] border border-cyan-300/40 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="siren-btn-primary inline-flex items-center gap-1 px-3.5 py-1 text-[11px] whitespace-nowrap cursor-pointer disabled:opacity-45"
             >
               {isExporting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3 h-3" />
               )}
-              Tải ({extLabel})
+              Xuất {extLabel}
             </button>
           </div>
-          <div className="text-[10px] text-slate-400/90 text-right tabular-nums">
-            Phím tắt: Space Phát/Dừng · ←/→ Tua 3s · Ctrl+Enter Tạo giọng
-          </div>
         </div>
-      </div>
-    </section>
-  );
-});
+      </section>
+    );
+  }
+);
 
 MasterExportDeck.displayName = "MasterExportDeck";

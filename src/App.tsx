@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Sparkles,
   Mic,
@@ -8,6 +8,7 @@ import {
   Repeat,
   Headphones,
   BarChart3,
+  Loader2,
 } from "lucide-react";
 import {
   AcousticPresetId,
@@ -44,8 +45,9 @@ import {
   updateHistoryCuesRecord,
   updateHistoryScriptRecord,
 } from "./utils/historyStorage";
+import { SIREN_ASSETS } from "./assets/sirenAssets";
 import { SirenCrestLogo } from "./components/SirenChrome";
-import { CastSidebar } from "./components/CastSidebar";
+import { TidalHarpWorkspace } from "./components/TidalHarpWorkspace";
 import { ScriptOrchestratorPanel } from "./components/ScriptOrchestratorPanel";
 import { MasterDeckHandle, MasterExportDeck } from "./components/MasterExportDeck";
 import { ConversionHistoryPanel } from "./components/ConversionHistoryPanel";
@@ -241,6 +243,7 @@ export default function App() {
   const masterDeckRef = useRef<MasterDeckHandle | null>(null);
   const masterUrlRef = useRef<string | null>(null);
   const dspRequestVersionRef = useRef<number>(0);
+  const bgParallaxRef = useRef<HTMLDivElement | null>(null);
 
   // Load lightweight history list on mount
   useEffect(() => {
@@ -249,6 +252,43 @@ export default function App() {
       if (masterUrlRef.current) {
         URL.revokeObjectURL(masterUrlRef.current);
       }
+    };
+  }, []);
+
+  // Subtle GPU-accelerated background parallax (<= 12px, disabled on < 900px & reduced-motion)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (reducedMotion) return;
+
+    let raf = 0;
+    let targetX = 0;
+    let targetY = 0;
+
+    const applyParallax = () => {
+      raf = 0;
+      if (bgParallaxRef.current) {
+        bgParallaxRef.current.style.transform = `translate3d(${targetX.toFixed(1)}px, ${targetY.toFixed(
+          1
+        )}px, 0) scale(1.03)`;
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (window.innerWidth < 900) return;
+      const nx = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2; // -1..1
+      const ny = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+      targetX = Math.max(-12, Math.min(12, -nx * 10));
+      targetY = Math.max(-12, Math.min(12, -ny * 10));
+      if (!raf) {
+        raf = requestAnimationFrame(applyParallax);
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      if (raf) cancelAnimationFrame(raf);
     };
   }, []);
 
@@ -407,7 +447,8 @@ export default function App() {
     setStatusBanner(null);
     setIsGenerating(true);
 
-    const stylePrompt = EMOTION_PRESETS[selectedEmotionIdx]?.stylePrompt || "Natural, warm, expressive";
+    const stylePrompt =
+      EMOTION_PRESETS[selectedEmotionIdx]?.stylePrompt || "Natural, warm, expressive";
 
     try {
       const pieces = parsedScript.batchPieces;
@@ -934,39 +975,65 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col relative overflow-x-hidden">
-      {/* Subtle Underwater Coral / Caustics Ambient Corner Silhouettes */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 overflow-hidden z-0 opacity-45"
-      >
-        <div className="absolute -top-24 left-1/4 w-[520px] h-[220px] rounded-full bg-cyan-500/10 blur-[90px]" />
-        <div className="absolute bottom-0 right-0 w-[440px] h-[340px] rounded-full bg-emerald-500/8 blur-[110px]" />
-        <div className="absolute bottom-0 left-0 w-[400px] h-[300px] rounded-full bg-purple-600/8 blur-[110px]" />
+    <div
+      style={{ isolation: "isolate" }}
+      className="relative bg-[#071e30] text-[#f4fbff] flex flex-col min-h-screen overflow-x-hidden"
+    >
+      {/* TẦNG 0 (z-0): Luminous Sunlit Underwater Amphitheater Stage + Subtle GPU Parallax */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+        <div
+          ref={bgParallaxRef}
+          className="w-full h-full will-change-transform transition-transform duration-300 ease-out"
+          style={{ transform: "translate3d(0px, 0px, 0) scale(1.03)" }}
+        >
+          <img
+            src={SIREN_ASSETS.amphitheaterBg}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center brightness-[1.06] contrast-[1.03] saturate-[1.08] select-none"
+          />
+        </div>
+        {/* Luminous turquoise skylight wash from top + soft readability gradient at bottom */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
+          }}
+        />
       </div>
 
-      {/* HEADER: Siren's Crest Navigation Bar */}
-      <header className="sticky top-0 z-40 border-b border-cyan-500/20 bg-[#050E17]/85 backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          {/* Brand Crest */}
+      {/* TẦNG 1 HEADER (60px): Siren Harp Crest Left | Frosted Sea-Glass Pill Nav Center | Counter & Quick CTA Right */}
+      <header className="sticky top-0 z-40 shrink-0 border-b border-[rgba(165,243,252,0.22)] bg-[#082438]/58 backdrop-blur-xl shadow-[0_6px_28px_rgba(3,18,32,0.28)]">
+        <div className="max-w-[1540px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Brand Crest Lockup */}
           <button
             type="button"
             onClick={() => setActiveTab("script")}
-            className="flex items-center gap-3 text-left shrink-0 cursor-pointer group"
+            className="flex items-center gap-2.5 text-left shrink-0 whitespace-nowrap cursor-pointer group"
           >
-            <SirenCrestLogo className="w-10 h-10 shrink-0 transition-transform group-hover:scale-105" />
-            <div>
-              <div className="font-crest text-lg sm:text-xl font-bold tracking-[0.06em] text-[#F5EFE0] leading-none">
-                VoxStage AI
+            <SirenCrestLogo className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 transition-transform group-hover:scale-105 drop-shadow-[0_0_14px_rgba(125,211,252,0.45)]" />
+            <div className="leading-none">
+              <div className="flex items-center gap-1.5">
+                <span className="font-display text-lg sm:text-xl xl:text-[22px] font-semibold tracking-[0.08em] text-[#f4fbff] uppercase">
+                  VOXSTAGE
+                </span>
+                <span className="text-[#a5f3fc] text-xs">•</span>
+                <span className="hidden sm:inline font-display text-base xl:text-lg font-medium tracking-[0.08em] text-[#cffafe] uppercase">
+                  TIDAL HARP
+                </span>
               </div>
-              <div className="text-[9.5px] font-semibold tracking-[0.14em] text-cyan-300/75 uppercase mt-1">
-                Phòng Thu Lồng Tiếng Đa Vai — Bản Sắc Siren
-              </div>
+              <span className="hidden xl:block font-mono text-[9.5px] tracking-[0.2em] text-[#a5f3fc]/80 uppercase mt-0.5">
+                PHÒNG THU LỒNG TIẾNG ĐA VAI · ĐẠI DƯƠNG ÁNH SÁNG
+              </span>
             </div>
           </button>
 
-          {/* Center Navigation Tabs */}
-          <nav className="hidden md:flex items-center h-full gap-1" aria-label="Điều hướng phòng thu">
+          {/* Center Frosted Sea-Glass Pill Navigation */}
+          <nav
+            className="hidden lg:flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#0b314b]/65 border border-[rgba(165,243,252,0.28)] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] min-w-0 overflow-x-auto"
+            aria-label="Điều hướng phòng thu"
+          >
             {navItems.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -974,32 +1041,48 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative h-full px-4 text-xs sm:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`relative px-3 xl:px-3.5 py-1.5 rounded-full text-xs xl:text-[12.5px] font-medium tracking-wide whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     active
-                      ? "text-cyan-100 bg-gradient-to-b from-cyan-500/10 to-cyan-400/15"
-                      : "text-slate-300/80 hover:text-cyan-100"
+                      ? "bg-gradient-to-r from-[#22d3ee]/28 via-[#a5f3fc]/24 to-[#c4b5fd]/24 text-[#ffffff] border border-[rgba(186,230,253,0.55)] shadow-[0_0_16px_rgba(56,189,248,0.28)]"
+                      : "text-[#bfe3f6] hover:text-[#ffffff] hover:bg-[#104263]/55 border border-transparent"
                   }`}
                 >
                   {tab.label}
-                  {active && (
-                    <span className="absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-gradient-to-r from-emerald-400 via-cyan-300 to-emerald-400 shadow-[0_0_10px_#00E5FF]" />
-                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Right Engine Status Pill */}
+          {/* Right: Live Character Counter + Compact Header Generate CTA */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#071826] border border-cyan-400/35 text-[11px] font-semibold text-cyan-200 whitespace-nowrap">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Gemini 3.8 TTS · Tối ưu 1 lượt gọi</span>
-            </div>
+            <span className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0b314b]/70 border border-[rgba(165,243,252,0.28)] font-mono text-[11px] text-[#cffafe] tabular-nums whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#5eead4] shadow-[0_0_8px_#5eead4]" />
+              {parsedScript.charCount.toLocaleString("vi-VN")} ký tự
+            </span>
+
+            <button
+              type="button"
+              disabled={isGenerating || parsedScript.turnCount === 0}
+              onClick={handleGenerateVoice}
+              className="siren-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs tracking-wide whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#052336]" />
+                  <span>Đang tạo...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5 text-[#052336]" />
+                  <span>Tạo Giọng Đọc</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Mobile Nav Bar */}
-        <div className="flex md:hidden items-center gap-1 overflow-x-auto px-4 pb-2.5">
+        {/* Tablet & Mobile Scrollable Frosted Nav Bar */}
+        <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto px-4 pb-2">
           {navItems.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -1007,10 +1090,10 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                   active
-                    ? "bg-cyan-500/20 text-cyan-100 border border-cyan-400/40"
-                    : "text-slate-400 bg-[#071622]"
+                    ? "bg-gradient-to-r from-[#22d3ee]/30 to-[#c4b5fd]/25 text-[#ffffff] border border-[rgba(186,230,253,0.55)]"
+                    : "text-[#bfe3f6] bg-[#0b314b]/65 border border-[rgba(165,243,252,0.18)]"
                 }`}
               >
                 {tab.label}
@@ -1020,67 +1103,88 @@ export default function App() {
         </div>
       </header>
 
-      {/* MAIN STUDIO WORKSPACE */}
-      <main className="relative z-10 flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+      {/* MAIN STUDIO WORKSPACE (z-10 Radial Tidal Harp Stage + z-20 Bioluminescent Dual-Ribbon Deck) */}
+      <main className="relative z-10 flex-1 max-w-[1540px] w-full mx-auto px-3 sm:px-6 pt-3 pb-4 flex flex-col gap-5">
         {activeTab === "script" && (
-          <>
-            {/* 2-Column Siren Studio: Left Cast (25%) + Right Script Orchestrator (75%) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-              <div className="lg:col-span-3 flex flex-col">
-                <CastSidebar
-                  characters={parsedScript.characters}
-                  detectTitle={detectTitle}
-                  onChangeDetectTitle={setDetectTitle}
-                  titleGender={titleGender}
-                  onChangeTitleGender={setTitleGender}
-                  titlePauseSec={titlePauseSec}
-                  onChangeTitlePauseSec={setTitlePauseSec}
-                  defaultNarratorGender={defaultNarratorGender}
-                  onChangeDefaultNarratorGender={setDefaultNarratorGender}
-                  onAssignCharacterVoice={handleAssignCharacterVoice}
-                  onToggleCharacterGender={handleToggleCharacterGender}
-                  onAddRoleTemplate={handleAddRoleTemplate}
-                />
-              </div>
-
-              <div className="lg:col-span-9 flex flex-col">
-                <ScriptOrchestratorPanel
-                  scriptText={scriptText}
-                  onChangeScriptText={setScriptText}
-                  parsed={parsedScript}
-                  titlePauseSec={titlePauseSec}
-                  selectedEmotionIdx={selectedEmotionIdx}
-                  onChangeEmotionIdx={setSelectedEmotionIdx}
-                  voiceMode={voiceMode}
-                  onChangeVoiceMode={setVoiceMode}
-                  autoNativeForeignPronunciation={autoNativeForeignPronunciation}
-                  onChangeAutoNativeForeignPronunciation={setAutoNativeForeignPronunciation}
-                  shadowingMute={shadowingMute}
-                  isGenerating={isGenerating}
-                  generationProgressText={generationProgressText}
-                  errorMessage={errorMessage}
-                  statusBanner={statusBanner}
-                  onGenerate={handleGenerateVoice}
-                  onSelectSampleScript={(content, suggestedName) => {
-                    setScriptText(content);
-                    setFileName(suggestedName);
-                    setCharacterVoiceMap({});
-                    setCharacterGenderMap({});
-                  }}
-                  onInsertQuickTag={handleInsertQuickTag}
-                  textareaRef={textareaRef}
-                  hasMasterAudio={Boolean(masterAudioUrl)}
-                  masterDurationSec={masterDurationSec}
-                  baseDurationSec={baseDurationSec}
-                  playbackTimeSec={playbackTimeSec}
-                  cues={baseCues}
-                  onSeekAudio={(timeSec) => {
-                    masterDeckRef.current?.seekTo(timeSec, true);
-                  }}
-                />
-              </div>
-            </div>
-          </>
+          <TidalHarpWorkspace
+            characters={parsedScript.characters}
+            voiceMode={voiceMode}
+            onChangeVoiceMode={setVoiceMode}
+            maleVoice={maleVoice}
+            onChangeMaleVoice={setMaleVoice}
+            femaleVoice={femaleVoice}
+            onChangeFemaleVoice={setFemaleVoice}
+            singleVoice={singleVoice}
+            onChangeSingleVoice={setSingleVoice}
+            selectedEmotionIdx={selectedEmotionIdx}
+            onChangeEmotionIdx={setSelectedEmotionIdx}
+            detectTitle={detectTitle}
+            onChangeDetectTitle={setDetectTitle}
+            titleGender={titleGender}
+            onChangeTitleGender={setTitleGender}
+            titlePauseSec={titlePauseSec}
+            onChangeTitlePauseSec={setTitlePauseSec}
+            defaultNarratorGender={defaultNarratorGender}
+            onChangeDefaultNarratorGender={setDefaultNarratorGender}
+            onAssignCharacterVoice={handleAssignCharacterVoice}
+            onToggleCharacterGender={handleToggleCharacterGender}
+            onAddRoleTemplate={handleAddRoleTemplate}
+            estimatedApiCalls={parsedScript.estimatedApiCalls}
+            globalSpeed={globalSpeed}
+            onChangeGlobalSpeed={setGlobalSpeed}
+            globalPitch={globalPitch}
+            onChangeGlobalPitch={setGlobalPitch}
+            pauseBetweenMs={pauseBetweenMs}
+            onChangePauseBetweenMs={setPauseBetweenMs}
+            shadowingMute={shadowingMute}
+            onChangeShadowingMute={setShadowingMute}
+            acousticPreset={acousticPreset}
+            onChangeAcousticPreset={setAcousticPreset}
+            bgmId={bgmId}
+            onChangeBgmId={setBgmId}
+            bgmVolume={bgmVolume}
+            onChangeBgmVolume={setBgmVolume}
+            autoDucking={autoDucking}
+            onChangeAutoDucking={setAutoDucking}
+            customBgmName={customBgmName}
+            onUploadCustomBgm={handleUploadCustomBgm}
+            isGenerating={isGenerating}
+          >
+            <ScriptOrchestratorPanel
+              scriptText={scriptText}
+              onChangeScriptText={setScriptText}
+              parsed={parsedScript}
+              titlePauseSec={titlePauseSec}
+              selectedEmotionIdx={selectedEmotionIdx}
+              onChangeEmotionIdx={setSelectedEmotionIdx}
+              voiceMode={voiceMode}
+              onChangeVoiceMode={setVoiceMode}
+              autoNativeForeignPronunciation={autoNativeForeignPronunciation}
+              onChangeAutoNativeForeignPronunciation={setAutoNativeForeignPronunciation}
+              shadowingMute={shadowingMute}
+              isGenerating={isGenerating}
+              generationProgressText={generationProgressText}
+              errorMessage={errorMessage}
+              statusBanner={statusBanner}
+              onGenerate={handleGenerateVoice}
+              onSelectSampleScript={(content, suggestedName) => {
+                setScriptText(content);
+                setFileName(suggestedName);
+                setCharacterVoiceMap({});
+                setCharacterGenderMap({});
+              }}
+              onInsertQuickTag={handleInsertQuickTag}
+              textareaRef={textareaRef}
+              hasMasterAudio={Boolean(masterAudioUrl)}
+              masterDurationSec={masterDurationSec}
+              baseDurationSec={baseDurationSec}
+              playbackTimeSec={playbackTimeSec}
+              cues={baseCues}
+              onSeekAudio={(timeSec) => {
+                masterDeckRef.current?.seekTo(timeSec, true);
+              }}
+            />
+          </TidalHarpWorkspace>
         )}
 
         {activeTab === "cast" && (
@@ -1143,10 +1247,10 @@ export default function App() {
           />
         )}
 
-        {/* DEDICATED STUDIO PRO WORKSPACE (Advanced features kept cleanly off the main Script tab) */}
+        {/* DEDICATED STUDIO PRO WORKSPACE */}
         {activeTab === "studio_pro" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#05101A]/90 border border-cyan-500/25 overflow-x-auto">
+            <div className="siren-glass flex flex-wrap items-center gap-1.5 p-1.5 overflow-x-auto">
               {studioProTabs.map((sub) => {
                 const Icon = sub.icon;
                 const active = studioProSubTab === sub.id;
@@ -1157,11 +1261,11 @@ export default function App() {
                     onClick={() => setStudioProSubTab(sub.id)}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                       active
-                        ? "bg-gradient-to-r from-cyan-500/25 to-emerald-500/25 border border-cyan-400/45 text-cyan-100"
-                        : "text-slate-300/80 hover:text-cyan-100 hover:bg-cyan-500/10 border border-transparent"
+                        ? "bg-gradient-to-r from-[#22d3ee]/28 to-[#c4b5fd]/22 border border-[rgba(186,230,253,0.55)] text-white shadow-[0_0_14px_rgba(103,232,249,0.22)]"
+                        : "text-[#bfe3f2] hover:text-white hover:bg-[#12486d]/70 border border-transparent"
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 text-emerald-300" />
+                    <Icon className={`w-3.5 h-3.5 ${active ? "text-[#a5f3fc]" : "text-[#67e8f9]/85"}`} />
                     {sub.label}
                   </button>
                 );
@@ -1212,50 +1316,66 @@ export default function App() {
           </div>
         )}
 
-        {/* Persistent Bottom Master Audio Console on Script & Master tabs */}
+        {/* TẦNG 2 (z-20): Bioluminescent Dual-Ribbon Waveform & Master Deck */}
         {(activeTab === "script" || activeTab === "master") && (
-          <MasterExportDeck
-            ref={masterDeckRef}
-            hasAudio={Boolean(masterAudioUrl)}
-            masterAudioUrl={masterAudioUrl}
-            masterDurationSec={masterDurationSec}
-            waveformPeaks={waveformPeaks}
-            isProcessingDsp={isProcessingDsp}
-            fileName={fileName}
-            onChangeFileName={setFileName}
-            exportQuality={exportQuality}
-            onChangeExportQuality={setExportQuality}
-            globalSpeed={globalSpeed}
-            onChangeGlobalSpeed={setGlobalSpeed}
-            globalPitch={globalPitch}
-            onChangeGlobalPitch={setGlobalPitch}
-            pauseBetweenMs={pauseBetweenMs}
-            onChangePauseBetweenMs={setPauseBetweenMs}
-            shadowingMute={shadowingMute}
-            onChangeShadowingMute={setShadowingMute}
-            acousticPreset={acousticPreset}
-            onChangeAcousticPreset={setAcousticPreset}
-            bgmId={bgmId}
-            onChangeBgmId={setBgmId}
-            bgmVolume={bgmVolume}
-            onChangeBgmVolume={setBgmVolume}
-            autoDucking={autoDucking}
-            onChangeAutoDucking={setAutoDucking}
-            customBgmName={customBgmName}
-            onUploadCustomBgm={handleUploadCustomBgm}
-            isExporting={isExporting}
-            savedJustNow={savedJustNow}
-            onSaveToHistory={handleSaveMasterToHistory}
-            onDownloadMaster={handleDownloadMaster}
-            onDownloadSrt={handleDownloadSrt}
-            hasSubtitles={baseCues.length > 0}
-            cues={baseCues}
-            baseDurationSec={baseDurationSec}
-            voiceMode={voiceMode}
-            onPlaybackTimeUpdate={setPlaybackTimeSec}
-          />
+          <div className="relative z-20 shrink-0 mt-4">
+            <MasterExportDeck
+              ref={masterDeckRef}
+              hasAudio={Boolean(masterAudioUrl)}
+              masterAudioUrl={masterAudioUrl}
+              masterDurationSec={masterDurationSec}
+              waveformPeaks={waveformPeaks}
+              isProcessingDsp={isProcessingDsp}
+              fileName={fileName}
+              onChangeFileName={setFileName}
+              exportQuality={exportQuality}
+              onChangeExportQuality={setExportQuality}
+              globalSpeed={globalSpeed}
+              onChangeGlobalSpeed={setGlobalSpeed}
+              globalPitch={globalPitch}
+              onChangeGlobalPitch={setGlobalPitch}
+              pauseBetweenMs={pauseBetweenMs}
+              onChangePauseBetweenMs={setPauseBetweenMs}
+              shadowingMute={shadowingMute}
+              onChangeShadowingMute={setShadowingMute}
+              acousticPreset={acousticPreset}
+              onChangeAcousticPreset={setAcousticPreset}
+              bgmId={bgmId}
+              onChangeBgmId={setBgmId}
+              bgmVolume={bgmVolume}
+              onChangeBgmVolume={setBgmVolume}
+              autoDucking={autoDucking}
+              onChangeAutoDucking={setAutoDucking}
+              customBgmName={customBgmName}
+              onUploadCustomBgm={handleUploadCustomBgm}
+              isExporting={isExporting}
+              savedJustNow={savedJustNow}
+              onSaveToHistory={handleSaveMasterToHistory}
+              onDownloadMaster={handleDownloadMaster}
+              onDownloadSrt={handleDownloadSrt}
+              hasSubtitles={baseCues.length > 0}
+              cues={baseCues}
+              baseDurationSec={baseDurationSec}
+              voiceMode={voiceMode}
+              onPlaybackTimeUpdate={setPlaybackTimeSec}
+            />
+          </div>
         )}
       </main>
+
+      {/* TẦNG 3 (z-30): Subtle Bioluminescent Shimmer Overlay (pointer-events-none, screen blend) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-30 overflow-hidden select-none"
+      >
+        <img
+          src={SIREN_ASSETS.overlayDust}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="siren-dust-drift w-full h-full object-cover opacity-[0.16]"
+          style={{ mixBlendMode: "screen" }}
+        />
+      </div>
     </div>
   );
 }

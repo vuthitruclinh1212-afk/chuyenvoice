@@ -21,6 +21,7 @@ import {
   CopyCheck,
   AlertTriangle,
   Pin,
+  AudioLines,
 } from "lucide-react";
 import {
   BuiltinSfxCategory,
@@ -63,7 +64,7 @@ import {
   stripUrlsEmojisAndMarkdown,
 } from "../utils/scriptTextTools";
 import { SAMPLE_SCRIPTS } from "../data/sampleScripts";
-import { MiniSirenWave } from "./SirenChrome";
+import { MiniSirenWave, TidalFiligreeCorners } from "./SirenChrome";
 import { EditorToolkitTab, ScriptEditorToolkit } from "./ScriptEditorToolkit";
 
 interface HighlightSpan {
@@ -190,9 +191,10 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
   cues,
   onSeekAudio,
 }) => {
-  const [viewMode, setViewMode] = useState<"cards" | "raw">("cards");
+  const [viewMode, setViewMode] = useState<"cards" | "raw">("raw");
   const [showSamples, setShowSamples] = useState(false);
   const [showCustomPause, setShowCustomPause] = useState(false);
+  const [showEmotionMenu, setShowEmotionMenu] = useState(false);
   const [showSfxMenu, setShowSfxMenu] = useState(false);
   const [sfxCategoryFilter, setSfxCategoryFilter] = useState<BuiltinSfxCategory | "all">("all");
   const [customPauseSec, setCustomPauseSec] = useState("10");
@@ -641,6 +643,20 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
   const canRedo = redoStack.length > 0;
   const canResetOriginal = scriptText !== baselineText;
 
+  const wordCount = useMemo(() => {
+    const plain = scriptText.replace(/\[[^\]]+\]/g, " ").trim();
+    return plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+  }, [scriptText]);
+
+  const quickEmotions = [
+    { tag: "[Thì thầm] ", label: "Thì thầm (Whisper)" },
+    { tag: "[Trầm ấm] ", label: "Trầm ấm (Warm)" },
+    { tag: "[Hào hứng] ", label: "Hào hứng (Excited)" },
+    { tag: "[Nghẹn ngào] ", label: "Nghẹn ngào (Emotional)" },
+    { tag: "[Kịch tính] ", label: "Kịch tính (Dramatic)" },
+    { tag: "[U sầu] ", label: "U sầu (Melancholic)" },
+  ];
+
   return (
     <section
       onDragOver={(e) => {
@@ -654,57 +670,94 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
         const file = e.dataTransfer.files?.[0];
         if (file) handleImportFile(file);
       }}
-      className={`relative siren-abyss-panel rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all ${
-        isDraggingFile ? "ring-2 ring-emerald-400/80 bg-[#082230]/90" : ""
+      className={`tidal-glass-box rounded-2xl relative flex-1 flex flex-col justify-between p-3.5 sm:p-4 pb-8 transition-all ${
+        isDraggingFile ? "ring-2 ring-[#67e8f9]/90" : ""
       }`}
     >
-      {/* Top Header & Quick-Insert Toolbar */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
-          <div className="flex items-center gap-3">
-            <h2 className="font-crest text-sm sm:text-[15px] font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase">
-              Kịch Bản &amp; Điều Phối Giai Điệu
-            </h2>
-          </div>
+      <TidalFiligreeCorners />
+
+      {/* Luminous Frosted Sea-Glass Inner Surface */}
+      <div
+        className={`relative z-10 flex-1 min-h-0 flex flex-col justify-between gap-2 ${
+          isDraggingFile ? "bg-[#0e344f]/50 rounded-xl" : ""
+        }`}
+      >
+        {/* Top Header & Quick-Insert Toolbar */}
+        <div className="space-y-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[rgba(165,243,252,0.22)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-semibold tracking-[0.14em] text-[#f4fbff] uppercase whitespace-nowrap">
+                Kịch Bản Lồng Tiếng
+              </h2>
+              <span className="hidden sm:inline font-mono text-[11px] text-[#a5f3fc] tabular-nums whitespace-nowrap">
+                {wordCount.toLocaleString("vi-VN")} từ · ~{formatTimecode(parsed.estimatedTotalSec)}
+              </span>
+            </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleQuickInsert("[Tựa đề] ", true)}
-              className="px-2.5 py-1 rounded-lg bg-[#091A28] hover:bg-[#10293D] border border-[#C89246]/45 text-[11px] font-semibold text-amber-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="siren-tag siren-tag--gold hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
               + Tựa đề
             </button>
             <button
               type="button"
               onClick={() => handleQuickInsert("Nam: ")}
-              className="px-2.5 py-1 rounded-lg bg-[#091A28] hover:bg-[#0D2C2B] border border-emerald-400/35 text-[11px] font-semibold text-emerald-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="siren-tag hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
-              + Giọng Nam
+              + Nam
             </button>
             <button
               type="button"
               onClick={() => handleQuickInsert("Nữ: ")}
-              className="px-2.5 py-1 rounded-lg bg-[#091A28] hover:bg-[#231538] border border-purple-400/35 text-[11px] font-semibold text-purple-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="font-mono text-[12px] px-2.5 py-0.5 rounded-full bg-[#a78bfa]/12 border border-[#a78bfa]/38 text-[#a78bfa] hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
-              + Giọng Nữ
+              + Nữ
             </button>
             <button
               type="button"
-              onClick={() => handleQuickInsert("[Nghỉ 2s]")}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#091A28] hover:bg-[#10293D] border border-[#C89246]/45 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              onClick={() => handleQuickInsert("[Nghỉ 1.5s]")}
+              className="siren-tag siren-tag--gold inline-flex items-center gap-1 hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
-              <Clock className="w-3 h-3 text-cyan-300" />
-              + Nghỉ 2s
+              <Clock className="w-3 h-3" />
+              + Pause
             </button>
-            <button
-              type="button"
-              onClick={() => handleQuickInsert("[Nghỉ 5s]")}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#091A28] hover:bg-[#10293D] border border-[#C89246]/45 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            >
-              <Clock className="w-3 h-3 text-cyan-300" />
-              + Nghỉ 5s
-            </button>
+
+            {/* Quick Emotion Inserter */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmotionMenu((v) => !v);
+                  setShowCustomPause(false);
+                  setShowSfxMenu(false);
+                  setShowSamples(false);
+                }}
+                className="font-mono text-[12px] px-2.5 py-0.5 rounded-full bg-[#f2dfb0]/10 border border-[rgba(214,188,132,0.35)] text-[#f2dfb0] hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
+                title="Chèn nhanh thẻ sắc thái cảm xúc vào dòng thoại"
+              >
+                + Emotion
+              </button>
+              {showEmotionMenu && (
+                <div className="absolute right-0 mt-1.5 w-52 z-40 rounded-xl bg-[#0b3350]/95 backdrop-blur-xl border border-[rgba(165,243,252,0.45)] shadow-2xl p-1.5 space-y-0.5">
+                  {quickEmotions.map((emo) => (
+                    <button
+                      key={emo.tag}
+                      type="button"
+                      onClick={() => {
+                        handleQuickInsert(emo.tag);
+                        setShowEmotionMenu(false);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#f4fbff] hover:bg-[#12486d] hover:text-[#a5f3fc] cursor-pointer"
+                    >
+                      {emo.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Custom Pause Popover Trigger */}
             <div className="relative">
@@ -713,15 +766,17 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 onClick={() => {
                   setShowCustomPause((v) => !v);
                   setShowSfxMenu(false);
+                  setShowEmotionMenu(false);
+                  setShowSamples(false);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#091A28] hover:bg-[#10293D] border border-slate-600/60 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                title="Chèn khoảng nghỉ tùy chỉnh (VD: 10s, 15s)"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#0b3350]/65 hover:bg-[#12486d]/80 border border-[rgba(165,243,252,0.28)] text-[11px] font-medium text-[#cfeefa] hover:text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                title="Chèn khoảng nghỉ tùy chỉnh (VD: 2s, 10s, 15s)"
               >
                 <Plus className="w-3 h-3" />
-                Tùy chỉnh
+                Nghỉ tùy chỉnh
               </button>
               {showCustomPause && (
-                <div className="absolute right-0 mt-1.5 z-30 p-2.5 rounded-xl bg-[#071622] border border-[#C89246]/55 shadow-2xl flex items-center gap-1.5">
+                <div className="absolute right-0 mt-1.5 z-40 p-2.5 rounded-xl bg-[#0b3350]/95 backdrop-blur-xl border border-[rgba(165,243,252,0.45)] shadow-2xl flex items-center gap-1.5">
                   <input
                     type="number"
                     min={0.5}
@@ -730,13 +785,13 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                     value={customPauseSec}
                     onChange={(e) => setCustomPauseSec(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && handleConfirmCustomPause()}
-                    className="w-16 px-2 py-1 rounded-md bg-[#040D14] border border-slate-700 text-xs text-slate-100 tabular-nums focus:outline-none focus:border-cyan-400"
+                    className="w-16 px-2 py-1 rounded-md bg-[#08243a] border border-[rgba(165,243,252,0.3)] text-xs text-[#f4fbff] tabular-nums focus:outline-none focus:border-[#67e8f9]"
                   />
-                  <span className="text-[11px] text-slate-400">giây</span>
+                  <span className="text-[11px] text-[#bfe3f2]">giây</span>
                   <button
                     type="button"
                     onClick={handleConfirmCustomPause}
-                    className="p-1 rounded-md bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-200 cursor-pointer"
+                    className="p-1 rounded-md bg-[#67e8f9]/25 hover:bg-[#67e8f9]/35 text-[#a5f3fc] cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5" />
                   </button>
@@ -751,23 +806,25 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 onClick={() => {
                   setShowSfxMenu((v) => !v);
                   setShowCustomPause(false);
+                  setShowEmotionMenu(false);
+                  setShowSamples(false);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B2230] hover:bg-[#123347] border border-cyan-400/45 text-[11px] font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                className="siren-tag inline-flex items-center gap-1 hover:brightness-115 whitespace-nowrap shrink-0 transition-all cursor-pointer"
                 title="Chèn hiệu ứng âm thanh có sẵn trong web (0 Token)"
               >
-                <Music className="w-3 h-3 text-emerald-300" />
-                + Âm thanh SFX
+                <Music className="w-3 h-3" />
+                + SFX
               </button>
               {showSfxMenu && (
-                <div className="absolute right-0 mt-1.5 w-80 sm:w-96 z-30 rounded-xl bg-[#071622] border border-cyan-400/45 shadow-2xl p-2.5 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-80 sm:w-96 z-40 rounded-xl bg-[#0b3350]/95 backdrop-blur-xl border border-[rgba(165,243,252,0.45)] shadow-2xl p-2.5 space-y-2">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#a5f3fc]">
                       20 Âm thanh SFX tự nhiên · 0 Token API
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowSfxMenu(false)}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                      className="text-[10px] text-[#bfe3f2] hover:text-white cursor-pointer"
                     >
                       Đóng
                     </button>
@@ -789,8 +846,8 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                         onClick={() => setSfxCategoryFilter(tab.key)}
                         className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
                           sfxCategoryFilter === tab.key
-                            ? "bg-cyan-500/25 text-cyan-100 border border-cyan-400/45"
-                            : "bg-[#05101A] text-slate-400 hover:text-slate-200 border border-slate-700/70"
+                            ? "bg-[rgba(103,232,249,0.22)] text-[#a5f3fc] border border-[#67e8f9]/55"
+                            : "bg-[#08243a]/70 text-[#bfe3f2] hover:text-white border border-[rgba(165,243,252,0.2)]"
                         }`}
                       >
                         {tab.label}
@@ -805,13 +862,13 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                         const items = BUILTIN_SFX_LIBRARY.filter((s) => s.category === cat);
                         return (
                           <div key={cat} className="space-y-1">
-                            <div className="px-1.5 pt-1 text-[10px] font-bold text-amber-300/90 uppercase tracking-wide">
+                            <div className="px-1.5 pt-1 text-[10px] font-bold text-[#faf0d7] uppercase tracking-wide">
                               {SFX_CATEGORY_LABELS[cat]}
                             </div>
                             {items.map((sfx) => (
                               <div
                                 key={sfx.id}
-                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-cyan-500/10"
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[#12486d]/80"
                               >
                                 <button
                                   type="button"
@@ -821,20 +878,20 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                                   }}
                                   className="flex-1 text-left cursor-pointer min-w-0"
                                 >
-                                  <div className="text-xs font-semibold text-slate-100 truncate">
+                                  <div className="text-xs font-semibold text-[#f4fbff] truncate">
                                     {sfx.tag}{" "}
-                                    <span className="text-[10px] text-cyan-300 font-mono">
+                                    <span className="text-[10px] text-[#67e8f9] font-mono">
                                       ({sfx.durationSec.toFixed(1)}s)
                                     </span>
                                   </div>
-                                  <div className="text-[10px] text-slate-400 line-clamp-1">
+                                  <div className="text-[10px] text-[#bfe3f2] line-clamp-1">
                                     {sfx.description}
                                   </div>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => playSfxPreview(sfx.id)}
-                                  className="px-2 py-1 rounded bg-[#05101A] border border-cyan-500/30 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+                                  className="px-2 py-1 rounded bg-[#08243a] border border-[rgba(103,232,249,0.38)] text-[10px] font-semibold text-[#a5f3fc] hover:bg-[#67e8f9]/20 whitespace-nowrap shrink-0 cursor-pointer"
                                 >
                                   Nghe
                                 </button>
@@ -851,33 +908,33 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
         </div>
 
         {/* Secondary Control Row: View Mode Switcher + Find/Clean Toggle + Sample/Import */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {/* View Toggle */}
-            <div className="inline-flex items-center rounded-xl bg-[#051019] p-0.5 border border-cyan-500/25">
-              <button
-                type="button"
-                onClick={() => setViewMode("cards")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  viewMode === "cards"
-                    ? "bg-gradient-to-r from-cyan-500/25 to-emerald-500/25 text-cyan-100 border border-cyan-400/35"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                Thẻ Thoại Trực Quan
-              </button>
+            <div className="inline-flex items-center rounded-xl bg-[#0b3350]/65 p-0.5 border border-[rgba(165,243,252,0.28)]">
               <button
                 type="button"
                 onClick={() => setViewMode("raw")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   viewMode === "raw"
-                    ? "bg-gradient-to-r from-cyan-500/25 to-emerald-500/25 text-cyan-100 border border-cyan-400/35"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-[rgba(103,232,249,0.22)] text-[#f4fbff] border border-[rgba(103,232,249,0.48)]"
+                    : "text-[#bfe3f2] hover:text-white"
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
                 Soạn Kịch Bản Thô
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("cards")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                  viewMode === "cards"
+                    ? "bg-[rgba(196,181,253,0.24)] text-[#f4fbff] border border-[rgba(196,181,253,0.48)]"
+                    : "text-[#bfe3f2] hover:text-white"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Thẻ Thoại Trực Quan
               </button>
             </div>
 
@@ -892,15 +949,15 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                   if (toolkitTab === "find_replace") setFindFocusSignal((n) => n + 1);
                 }
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
                 showToolkit
-                  ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100"
-                  : "bg-[#071825] hover:bg-[#0D2538] border-cyan-500/30 text-cyan-200"
+                  ? "bg-[rgba(103,232,249,0.22)] border-[#67e8f9]/65 text-[#f4fbff]"
+                  : "bg-[#0b3350]/65 hover:bg-[#12486d]/80 border-[rgba(165,243,252,0.28)] text-[#bfe3f2] hover:text-white"
               }`}
               title="Mở bộ Tìm & Thay thế (Ctrl+H), Dọn dẹp văn bản copy-paste và Định dạng giọng đọc"
             >
-              <Search className="w-3.5 h-3.5 text-cyan-300" />
-              Tìm &amp; Dọn văn bản (Ctrl+H)
+              <Search className="w-3.5 h-3.5 text-[#67e8f9]" />
+              Tìm &amp; Dọn (Ctrl+H)
             </button>
           </div>
 
@@ -909,14 +966,19 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowSamples((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#081926] hover:bg-[#0D2537] border border-slate-700/80 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => {
+                  setShowSamples((v) => !v);
+                  setShowSfxMenu(false);
+                  setShowCustomPause(false);
+                  setShowEmotionMenu(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0b3350]/65 hover:bg-[#12486d]/80 border border-[rgba(165,243,252,0.28)] text-xs font-medium text-[#faf0d7] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <BookOpen className="w-3.5 h-3.5 text-amber-300" />
-                Kịch bản mẫu (VI/EN/ZH)
+                <BookOpen className="w-3.5 h-3.5 text-[#a5f3fc]" />
+                Kịch bản mẫu
               </button>
               {showSamples && (
-                <div className="absolute right-0 mt-1.5 w-72 z-30 rounded-xl bg-[#071622] border border-[#C89246]/50 shadow-2xl p-1.5 space-y-1">
+                <div className="absolute right-0 mt-1.5 w-72 z-40 rounded-xl bg-[#0b3350]/95 backdrop-blur-xl border border-[rgba(165,243,252,0.45)] shadow-2xl p-1.5 space-y-1">
                   {SAMPLE_SCRIPTS.map((sample) => (
                     <button
                       key={sample.id}
@@ -929,10 +991,10 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                         setRedoStack([]);
                         setShowSamples(false);
                       }}
-                      className="w-full text-left px-3 py-2 rounded-lg hover:bg-cyan-500/15 transition-colors cursor-pointer"
+                      className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#12486d] transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-semibold text-slate-100">{sample.title}</div>
-                      <div className="text-[10px] text-cyan-300/80 mt-0.5">{sample.languageLabel}</div>
+                      <div className="text-xs font-semibold text-[#f4fbff]">{sample.title}</div>
+                      <div className="text-[10px] text-[#67e8f9] mt-0.5">{sample.languageLabel}</div>
                     </button>
                   ))}
                 </div>
@@ -953,163 +1015,167 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#081926] hover:bg-[#0D2537] border border-cyan-500/30 text-xs font-medium text-cyan-200 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0b3350]/65 hover:bg-[#12486d]/80 border border-[rgba(103,232,249,0.35)] text-xs font-medium text-[#a5f3fc] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              Nhập .TXT / .MD / .SRT
+              Nhập .TXT/.SRT
             </button>
 
             <label
-              className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer select-none"
+              className="inline-flex items-center gap-1.5 text-[11px] text-[#bfe3f2] cursor-pointer select-none"
               title="Khi nhập file, tự động chèn [Nghỉ 2.5s] vào các dòng trống phân đoạn"
             >
               <input
                 type="checkbox"
                 checked={autoInsertParagraphPause}
                 onChange={(e) => setAutoInsertParagraphPause(e.target.checked)}
-                className="accent-emerald-400 rounded cursor-pointer"
+                className="accent-[#67e8f9] rounded cursor-pointer"
               />
-              <span className="whitespace-nowrap">Tự chèn nghỉ đoạn</span>
+              <span className="whitespace-nowrap">Tự chèn nghỉ</span>
             </label>
           </div>
         </div>
       </div>
 
-      {/* Collapsible Find/Replace, Text Cleanup & Formatting Studio (#1 - #13) */}
-      {showToolkit && (
-        <ScriptEditorToolkit
-          activeTab={toolkitTab}
-          onChangeTab={setToolkitTab}
-          onClose={() => setShowToolkit(false)}
-          findOptions={findOptions}
-          onChangeFindOptions={setFindOptions}
-          matchCount={findResult.matches.length}
-          activeMatchIndex={activeMatchIdx}
-          regexError={findResult.error}
-          onPrevMatch={() => {
-            if (findResult.matches.length === 0) return;
-            const prevIdx =
-              (activeMatchIdx - 1 + findResult.matches.length) % findResult.matches.length;
-            setActiveMatchIdx(prevIdx);
-            const m = findResult.matches[prevIdx];
-            if (m) focusTextareaRange(m.start, m.end);
-          }}
-          onNextMatch={() => {
-            if (findResult.matches.length === 0) return;
-            const nextIdx = (activeMatchIdx + 1) % findResult.matches.length;
-            setActiveMatchIdx(nextIdx);
-            const m = findResult.matches[nextIdx];
-            if (m) focusTextareaRange(m.start, m.end);
-          }}
-          onReplaceOne={() => {
-            const res = replaceSingleMatchAt(scriptText, activeMatchIdx, findOptions);
-            if (res.replaced) {
-              applyTransformedText(res.text, "Đã thay thế 1 vị trí.");
+      {/* Scroll-safe Middle Workspace (Toolkit + Visual Cards OR Raw Editor) */}
+      <div className="flex-1 min-h-[210px] flex flex-col gap-2">
+        {/* Collapsible Find/Replace, Text Cleanup & Formatting Studio (#1 - #13) */}
+        {showToolkit && (
+          <div className="max-h-[240px] overflow-y-auto shrink-0 rounded-xl">
+            <ScriptEditorToolkit
+            activeTab={toolkitTab}
+            onChangeTab={setToolkitTab}
+            onClose={() => setShowToolkit(false)}
+            findOptions={findOptions}
+            onChangeFindOptions={setFindOptions}
+            matchCount={findResult.matches.length}
+            activeMatchIndex={activeMatchIdx}
+            regexError={findResult.error}
+            onPrevMatch={() => {
+              if (findResult.matches.length === 0) return;
+              const prevIdx =
+                (activeMatchIdx - 1 + findResult.matches.length) % findResult.matches.length;
+              setActiveMatchIdx(prevIdx);
+              const m = findResult.matches[prevIdx];
+              if (m) focusTextareaRange(m.start, m.end);
+            }}
+            onNextMatch={() => {
+              if (findResult.matches.length === 0) return;
+              const nextIdx = (activeMatchIdx + 1) % findResult.matches.length;
+              setActiveMatchIdx(nextIdx);
+              const m = findResult.matches[nextIdx];
+              if (m) focusTextareaRange(m.start, m.end);
+            }}
+            onReplaceOne={() => {
+              const res = replaceSingleMatchAt(scriptText, activeMatchIdx, findOptions);
+              if (res.replaced) {
+                applyTransformedText(res.text, "Đã thay thế 1 vị trí.");
+              }
+            }}
+            onReplaceAll={() => {
+              const res = replaceAllMatches(scriptText, findOptions);
+              if (res.count > 0) {
+                applyTransformedText(res.text, `Đã thay thế toàn bộ ${res.count} vị trí khớp.`);
+              } else {
+                showNotice("Không tìm thấy vị trí nào phù hợp để thay thế.");
+              }
+            }}
+            onApplyBatchRules={(rules: BatchReplaceRule[]) => {
+              const res = applyBatchReplaceRules(scriptText, rules);
+              if (res.totalReplaced > 0) {
+                applyTransformedText(
+                  res.text,
+                  `Đã áp dụng ${res.appliedRules} quy tắc và thay thế ${res.totalReplaced} vị trí.`
+                );
+              } else {
+                showNotice("Không có từ nào khớp với các quy tắc đang bật.");
+              }
+            }}
+            onJoinBrokenLines={() =>
+              applyTransformedText(
+                joinBrokenLines(scriptText),
+                "Đã gộp các dòng bị ngắt ngang lưng chừng."
+              )
             }
-          }}
-          onReplaceAll={() => {
-            const res = replaceAllMatches(scriptText, findOptions);
-            if (res.count > 0) {
-              applyTransformedText(res.text, `Đã thay thế toàn bộ ${res.count} vị trí khớp.`);
-            } else {
-              showNotice("Không tìm thấy vị trí nào phù hợp để thay thế.");
+            onNormalizeWhitespace={() =>
+              applyTransformedText(
+                normalizeWhitespaceAndBlankLines(scriptText),
+                "Đã xóa khoảng trắng và dòng trống thừa."
+              )
             }
-          }}
-          onApplyBatchRules={(rules: BatchReplaceRule[]) => {
-            const res = applyBatchReplaceRules(scriptText, rules);
-            if (res.totalReplaced > 0) {
+            onStripUrlsEmojisMarkdown={() =>
+              applyTransformedText(
+                stripUrlsEmojisAndMarkdown(scriptText),
+                "Đã lọc sạch link URL, emoji và ký hiệu Markdown."
+              )
+            }
+            onStripBracketedNotes={(opts) =>
+              applyTransformedText(
+                stripBracketedNotes(scriptText, opts),
+                opts.onlyCitations
+                  ? "Đã xóa các số chú thích [1], [2]."
+                  : "Đã xóa các chú thích nằm trong ngoặc."
+              )
+            }
+            onRemoveDuplicateLines={() => {
+              const res = removeDuplicateLines(scriptText);
               applyTransformedText(
                 res.text,
-                `Đã áp dụng ${res.appliedRules} quy tắc và thay thế ${res.totalReplaced} vị trí.`
+                res.removedCount > 0
+                  ? `Đã lọc bỏ ${res.removedCount} dòng trùng lặp.`
+                  : "Không phát hiện dòng nào bị trùng lặp."
               );
-            } else {
-              showNotice("Không có từ nào khớp với các quy tắc đang bật.");
+            }}
+            onAddPrefixSuffix={(prefix, suffix, skipTagOnly) =>
+              applyTransformedText(
+                addPrefixSuffixToLines(scriptText, prefix, suffix, skipTagOnly),
+                "Đã gắn tiền tố / hậu tố vào các dòng."
+              )
             }
-          }}
-          onJoinBrokenLines={() =>
-            applyTransformedText(
-              joinBrokenLines(scriptText),
-              "Đã gộp các dòng bị ngắt ngang lưng chừng."
-            )
-          }
-          onNormalizeWhitespace={() =>
-            applyTransformedText(
-              normalizeWhitespaceAndBlankLines(scriptText),
-              "Đã xóa khoảng trắng và dòng trống thừa."
-            )
-          }
-          onStripUrlsEmojisMarkdown={() =>
-            applyTransformedText(
-              stripUrlsEmojisAndMarkdown(scriptText),
-              "Đã lọc sạch link URL, emoji và ký hiệu Markdown."
-            )
-          }
-          onStripBracketedNotes={(opts) =>
-            applyTransformedText(
-              stripBracketedNotes(scriptText, opts),
-              opts.onlyCitations
-                ? "Đã xóa các số chú thích [1], [2]."
-                : "Đã xóa các chú thích nằm trong ngoặc."
-            )
-          }
-          onRemoveDuplicateLines={() => {
-            const res = removeDuplicateLines(scriptText);
-            applyTransformedText(
-              res.text,
-              res.removedCount > 0
-                ? `Đã lọc bỏ ${res.removedCount} dòng trùng lặp.`
-                : "Không phát hiện dòng nào bị trùng lặp."
-            );
-          }}
-          onAddPrefixSuffix={(prefix, suffix, skipTagOnly) =>
-            applyTransformedText(
-              addPrefixSuffixToLines(scriptText, prefix, suffix, skipTagOnly),
-              "Đã gắn tiền tố / hậu tố vào các dòng."
-            )
-          }
-          onNormalizePunctuation={() =>
-            applyTransformedText(
-              normalizePunctuationForTts(scriptText),
-              "Đã chuẩn hóa dấu câu và bổ sung dấu chấm cuối câu cho giọng đọc."
-            )
-          }
-          onConvertCase={(mode: CaseConversionMode) =>
-            applyTransformedText(
-              convertTextCase(scriptText, mode),
-              "Đã chuyển đổi kiểu chữ toàn bộ kịch bản."
-            )
-          }
-          onSplitBySentence={() =>
-            applyTransformedText(
-              splitBySentence(scriptText),
-              "Đã tách từng câu dài thành mỗi câu một dòng riêng."
-            )
-          }
-          onSplitOrJoinDelimiter={(delim, action) =>
-            applyTransformedText(
-              splitOrJoinByDelimiter(scriptText, delim, action),
-              action === "split"
-                ? `Đã tách các mục theo ký tự "${delim}".`
-                : `Đã gộp các dòng bằng ký tự "${delim}".`
-            )
-          }
-          findInputFocusSignal={findFocusSignal}
-        />
+            onNormalizePunctuation={() =>
+              applyTransformedText(
+                normalizePunctuationForTts(scriptText),
+                "Đã chuẩn hóa dấu câu và bổ sung dấu chấm cuối câu cho giọng đọc."
+              )
+            }
+            onConvertCase={(mode: CaseConversionMode) =>
+              applyTransformedText(
+                convertTextCase(scriptText, mode),
+                "Đã chuyển đổi kiểu chữ toàn bộ kịch bản."
+              )
+            }
+            onSplitBySentence={() =>
+              applyTransformedText(
+                splitBySentence(scriptText),
+                "Đã tách từng câu dài thành mỗi câu một dòng riêng."
+              )
+            }
+            onSplitOrJoinDelimiter={(delim, action) =>
+              applyTransformedText(
+                splitOrJoinByDelimiter(scriptText, delim, action),
+                action === "split"
+                  ? `Đã tách các mục theo ký tự "${delim}".`
+                  : `Đã gộp các dòng bằng ký tự "${delim}".`
+              )
+            }
+            findInputFocusSignal={findFocusSignal}
+          />
+        </div>
       )}
 
-      {/* Main Content Area: Visual Track Cards (Click to Seek!) OR Raw Script Editor */}
+      {/* Main Content Area: Sea-Glass Visual Track Cards OR Raw Script Editor */}
       {viewMode === "cards" ? (
-        <div className="space-y-2.5 min-h-[340px] max-h-[430px] overflow-y-auto pr-1">
+        <div className="space-y-2 flex-1 min-h-[210px] max-h-[360px] overflow-y-auto pr-1">
           {parsed.tracks.length === 0 ? (
             <div
               onClick={() => setViewMode("raw")}
-              className="h-[320px] rounded-xl border border-dashed border-cyan-500/35 bg-[#051019]/70 flex flex-col items-center justify-center gap-2 text-center p-6 cursor-pointer hover:border-emerald-400/50 transition-colors"
+              className="h-full min-h-[150px] rounded-xl border border-dashed border-[rgba(214,188,132,0.28)] bg-[#060b14]/55 flex flex-col items-center justify-center gap-2 text-center p-6 cursor-pointer hover:border-[#5eead4]/55 transition-colors"
             >
-              <FileText className="w-8 h-8 text-cyan-400/70" />
-              <p className="text-sm font-semibold text-slate-200">
+              <FileText className="w-8 h-8 text-[#d6bc84]/80" />
+              <p className="text-sm font-semibold text-[#f1ece1]">
                 Chưa có nội dung kịch bản
               </p>
-              <p className="text-xs text-slate-400 max-w-md">
+              <p className="text-xs text-[#9fb0c4] max-w-md">
                 Bấm vào đây để dán kịch bản tiếng Việt, Anh, Trung hoặc kéo thả tệp .TXT / .MD / .SRT vào khung này.
               </p>
             </div>
@@ -1133,28 +1199,24 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                         ? `Bấm để tua âm thanh đến khoảng nghỉ tại ${formatTimecode(range.startSec)}`
                         : "Tạo âm thanh xong bấm để tua nhanh đến khoảng nghỉ này"
                     }
-                    className={`w-full py-1.5 flex items-center justify-center gap-3 cursor-pointer group ${
-                      isPlayingHere ? "opacity-100" : ""
-                    }`}
+                    className="w-full py-1 flex items-center justify-center gap-3 cursor-pointer group"
                   >
                     <div
                       className={`flex-1 h-px border-t border-dashed ${
                         isPlayingHere
-                          ? "border-cyan-300"
-                          : "border-cyan-500/35 group-hover:border-cyan-400/75"
+                          ? "border-[#f2dfb0]"
+                          : "border-[rgba(214,188,132,0.25)] group-hover:border-[#d6bc84]"
                       }`}
                     />
                     <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-0.5 rounded-lg border text-[11px] font-mono tabular-nums transition-colors ${
-                        isPlayingHere
-                          ? "bg-cyan-500/20 border-cyan-300 text-cyan-100"
-                          : "bg-[#061522] border-cyan-500/30 group-hover:border-cyan-400 text-cyan-200/90"
+                      className={`siren-tag siren-tag--gold inline-flex items-center gap-1.5 tabular-nums transition-all ${
+                        isPlayingHere ? "brightness-125 ring-1 ring-[#f2dfb0]/60" : ""
                       }`}
                     >
-                      <Clock className="w-3 h-3 text-cyan-300" />
+                      <Clock className="w-3 h-3" />
                       [Nghỉ {item.seconds.toFixed(1)}s]
                       {hasMasterAudio && range && (
-                        <span className="text-[10px] text-cyan-300/80">
+                        <span className="text-[10px] opacity-80">
                           · {formatTimecode(range.startSec)}
                         </span>
                       )}
@@ -1162,8 +1224,8 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                     <div
                       className={`flex-1 h-px border-t border-dashed ${
                         isPlayingHere
-                          ? "border-cyan-300"
-                          : "border-cyan-500/35 group-hover:border-cyan-400/75"
+                          ? "border-[#f2dfb0]"
+                          : "border-[rgba(214,188,132,0.25)] group-hover:border-[#d6bc84]"
                       }`}
                     />
                   </button>
@@ -1174,9 +1236,9 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 return (
                   <div
                     key={item.id}
-                    className="py-1.5 flex items-center justify-center gap-3"
+                    className="py-1 flex items-center justify-center gap-3"
                   >
-                    <div className="flex-1 h-px border-t border-dashed border-emerald-400/35" />
+                    <div className="flex-1 h-px border-t border-dashed border-[#5eead4]/25" />
                     <button
                       type="button"
                       onClick={() =>
@@ -1187,17 +1249,15 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                           ? `Bấm để tua âm thanh đến hiệu ứng tại ${formatTimecode(range.startSec)}`
                           : "Bấm để nghe thử hiệu ứng (0 Token)"
                       }
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-[11px] font-mono tabular-nums cursor-pointer transition-colors ${
-                        isPlayingHere
-                          ? "bg-emerald-500/25 border-emerald-300 text-emerald-100"
-                          : "bg-[#082423] hover:bg-[#0D3532] border-emerald-400/45 text-emerald-200"
+                      className={`siren-tag inline-flex items-center gap-1.5 tabular-nums cursor-pointer transition-all ${
+                        isPlayingHere ? "brightness-125 ring-1 ring-[#5eead4]/65" : "hover:brightness-115"
                       }`}
                     >
-                      <Music className="w-3 h-3 text-emerald-300" />
+                      <Music className="w-3 h-3" />
                       {item.rawTag} · {item.label} ({item.durationSec.toFixed(1)}s
                       {hasMasterAudio && range ? ` · ${formatTimecode(range.startSec)}` : " · 0 Token"})
                     </button>
-                    <div className="flex-1 h-px border-t border-dashed border-emerald-400/35" />
+                    <div className="flex-1 h-px border-t border-dashed border-[#5eead4]/25" />
                   </div>
                 );
               }
@@ -1217,21 +1277,21 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
 
               const cardClasses =
                 tone === "amber"
-                  ? "bg-gradient-to-r from-[#3D2B12]/55 via-[#241A0D]/55 to-[#16130D]/55 border-[#D4AF37]/65 hover:border-[#FBBF24]"
+                  ? "bg-[#112033]/55 border-[rgba(214,188,132,0.45)] hover:border-[#f2dfb0]"
                   : tone === "teal"
-                  ? "bg-gradient-to-r from-[#0C2B40]/70 to-[#081D2D]/70 border-sky-400/45 hover:border-sky-300/70"
+                  ? "bg-[#0c1624]/70 border-[rgba(94,234,212,0.28)] hover:border-[#5eead4]/65"
                   : tone === "amethyst"
-                  ? "bg-gradient-to-r from-[#33194F]/70 via-[#23123A]/70 to-[#160D28]/70 border-purple-400/50 hover:border-purple-300/75"
-                  : "bg-gradient-to-r from-[#083530]/70 via-[#072626]/70 to-[#061A1E]/70 border-emerald-400/50 hover:border-emerald-300/75";
+                  ? "bg-[#14132a]/65 border-[#a78bfa]/35 hover:border-[#a78bfa]/70"
+                  : "bg-[#0a1c28]/70 border-[rgba(214,188,132,0.28)] hover:border-[#5eead4]/65";
 
               const badgeColor =
                 tone === "amber"
-                  ? "text-amber-300"
+                  ? "text-[#f2dfb0]"
                   : tone === "teal"
-                  ? "text-cyan-300"
+                  ? "text-[#5eead4]"
                   : tone === "amethyst"
-                  ? "text-purple-300"
-                  : "text-emerald-300";
+                  ? "text-[#a78bfa]"
+                  : "text-[#d6bc84]";
 
               const isMutedTurn =
                 Boolean(turn.muted) ||
@@ -1264,49 +1324,47 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                       ? `Bấm để tua âm thanh đến đoạn này (${formatTimecode(range.startSec)})`
                       : "Tạo âm thanh xong bấm vào thẻ để tua nhanh tới đoạn này"
                   }
-                  className={`rounded-xl border px-4 py-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${cardClasses} ${
+                  className={`rounded-xl border px-4 py-2.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5eead4] ${cardClasses} ${
                     isMutedTurn ? "opacity-55 border-dashed" : ""
                   } ${
                     isPlayingHere
-                      ? "ring-2 ring-cyan-300/80 shadow-[0_0_18px_rgba(34,211,238,0.18)]"
+                      ? "ring-2 ring-[#f2dfb0]/80 shadow-[0_0_18px_rgba(214,188,132,0.2)]"
                       : ""
                   }`}
                 >
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`text-xs font-bold ${badgeColor}`}>
+                        <span className={`font-mono text-xs font-semibold ${badgeColor}`}>
                           [{isTitle ? "Tựa đề" : turn.speakerName}]
                         </span>
                         {turn.emotionHint && !isTitle && (
-                          <span className="text-xs font-medium text-slate-300/90">
-                            · {turn.emotionHint}
-                          </span>
+                          <span className="text-xs text-[#9fb0c4]">· {turn.emotionHint}</span>
                         )}
                         {turn.mixedLanguageHint && (
                           <span
                             title={turn.mixedLanguageHint}
-                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300"
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#5eead4]"
                           >
                             <Globe className="w-3 h-3" />
                             Đa ngữ bản xứ
                           </span>
                         )}
                         {longMatchesInTurn.length > 0 && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#f2dfb0]">
                             <AlertTriangle className="w-3 h-3" />
-                            Câu dài {longMatchesInTurn[0].wordCount} từ chưa có dấu phẩy
+                            Câu dài {longMatchesInTurn[0].wordCount} từ
                           </span>
                         )}
                         {hasMasterAudio && range && (
-                          <span className="text-[10px] font-mono text-cyan-200/80 tabular-nums">
+                          <span className="text-[10px] font-mono text-[#5eead4] tabular-nums">
                             {isPlayingHere
                               ? `· Đang phát (${formatTimecode(range.startSec)})`
                               : `· Tua tới ${formatTimecode(range.startSec)}`}
                           </span>
                         )}
                         {isMutedTurn && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-200">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#d6bc84]">
                             <VolumeX className="w-3 h-3" />
                             Đang tắt tiếng · 0 Token
                           </span>
@@ -1315,14 +1373,14 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
 
                       <p
                         className={`text-sm leading-relaxed ${
-                          isTitle ? "font-display font-semibold text-amber-100" : "text-slate-100/95"
+                          isTitle ? "font-display text-base font-semibold text-[#f2dfb0]" : "text-[#f1ece1]"
                         }`}
                       >
                         {turn.cleanText}
                       </p>
 
                       {isTitle && titlePauseSec > 0 && (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-amber-200/80 pt-0.5">
+                        <div className="inline-flex items-center gap-1 text-[11px] text-[#d6bc84] pt-0.5">
                           <Clock className="w-3 h-3" />
                           Nghỉ {titlePauseSec} giây
                         </div>
@@ -1337,14 +1395,14 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums ${
                             isPlayingHere
-                              ? "bg-cyan-500/20 border-cyan-300 text-cyan-100"
-                              : "bg-[#05101A]/85 border-slate-600/50 text-slate-200"
+                              ? "bg-[rgba(214,188,132,0.18)] border-[#f2dfb0] text-[#f2dfb0]"
+                              : "bg-[#060b14]/75 border-[rgba(214,188,132,0.22)] text-[#f1ece1]"
                           }`}
                         >
                           {isNarrator ? (
-                            <Volume2 className="w-3 h-3 text-cyan-300" />
+                            <Volume2 className="w-3 h-3 text-[#5eead4]" />
                           ) : turn.muted ? (
-                            <VolumeX className="w-3 h-3 text-amber-300" />
+                            <VolumeX className="w-3 h-3 text-[#d6bc84]" />
                           ) : null}
                           {formatTimecode(displayDur)}
                         </span>
@@ -1357,18 +1415,18 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
           )}
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="flex-1 min-h-0 flex flex-col gap-2">
           {/* Quick Editor Utility Bar: Undo / Redo / Reset / Multi-Cursor Ctrl+D / Long Sentence Warning (#14, #15, #16) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#040E17] border border-cyan-500/20 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#060b14]/75 border border-[rgba(214,188,132,0.2)] text-[11px] shrink-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 disabled={!canUndo}
                 onClick={handleUndo}
                 title="Hoàn tác bước trước (Ctrl+Z)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#071825] hover:bg-[#0D273A] border border-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0c1624] hover:bg-[#112033] border border-[rgba(214,188,132,0.2)] text-[#f1ece1] disabled:opacity-40 cursor-pointer"
               >
-                <Undo2 className="w-3 h-3 text-cyan-300" />
+                <Undo2 className="w-3 h-3 text-[#5eead4]" />
                 Hoàn tác
               </button>
               <button
@@ -1376,9 +1434,9 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 disabled={!canRedo}
                 onClick={handleRedo}
                 title="Làm lại bước vừa hoàn tác (Ctrl+Y)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#071825] hover:bg-[#0D273A] border border-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0c1624] hover:bg-[#112033] border border-[rgba(214,188,132,0.2)] text-[#f1ece1] disabled:opacity-40 cursor-pointer"
               >
-                <Redo2 className="w-3 h-3 text-cyan-300" />
+                <Redo2 className="w-3 h-3 text-[#5eead4]" />
                 Làm lại
               </button>
               <button
@@ -1386,7 +1444,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 disabled={!canResetOriginal}
                 onClick={handleResetOriginal}
                 title="Khôi phục nguyên trạng kịch bản trước khi bấm dọn dẹp"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#071825] hover:bg-[#0D273A] border border-slate-700 text-amber-200 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0c1624] hover:bg-[#112033] border border-[rgba(214,188,132,0.2)] text-[#f2dfb0] disabled:opacity-40 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 Khôi phục gốc
@@ -1398,16 +1456,16 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                   showNotice("Đã đặt văn bản hiện tại làm mốc gốc mới.");
                 }}
                 title="Đặt nội dung hiện tại làm bản gốc để dễ khôi phục sau khi dọn dẹp"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#071825] hover:bg-[#0D273A] border border-slate-700 text-slate-300 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0c1624] hover:bg-[#112033] border border-[rgba(214,188,132,0.2)] text-[#9fb0c4] hover:text-[#f1ece1] cursor-pointer"
               >
-                <Pin className="w-3 h-3 text-emerald-300" />
+                <Pin className="w-3 h-3 text-[#5eead4]" />
                 Đặt mốc gốc
               </button>
               <button
                 type="button"
                 onClick={triggerCtrlDMultiCursor}
                 title="Bôi đen 1 từ hoặc đặt con trỏ vào từ rồi bấm Ctrl+D để sửa đồng loạt mọi vị trí"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#14172E] hover:bg-[#1E2346] border border-purple-400/40 text-purple-200 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#14132a] hover:bg-[#1d1c3d] border border-[#a78bfa]/40 text-[#a78bfa] cursor-pointer"
               >
                 <CopyCheck className="w-3 h-3" />
                 Sửa đồng loạt (Ctrl+D)
@@ -1429,7 +1487,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                   aria-label="Ngưỡng từ cảnh báo câu dài"
                   value={longWordThreshold}
                   onChange={(e) => setLongWordThreshold(Number(e.target.value))}
-                  className="px-1.5 py-0.5 rounded bg-[#071622] border border-slate-700 text-[11px] text-amber-200 font-mono cursor-pointer"
+                  className="px-1.5 py-0.5 rounded bg-[#0c1624] border border-[rgba(214,188,132,0.28)] text-[11px] text-[#f2dfb0] font-mono cursor-pointer"
                 >
                   <option value={35}>&ge; 35 từ</option>
                   <option value={45}>&ge; 45 từ</option>
@@ -1528,11 +1586,11 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
           )}
 
           {/* Synchronized Highlight Backdrop + Raw Script Textarea */}
-          <div className="relative rounded-xl bg-[#051019]/90 border border-cyan-500/30 focus-within:border-emerald-400/70 focus-within:ring-1 focus-within:ring-emerald-400/30 overflow-hidden">
+          <div className="relative flex-1 min-h-[210px] sm:min-h-[240px] rounded-xl bg-[#09273d]/55 border border-[rgba(165,243,252,0.3)] focus-within:border-[#67e8f9]/85 focus-within:ring-1 focus-within:ring-[#67e8f9]/35 overflow-hidden">
             <div
               ref={backdropRef}
               aria-hidden="true"
-              className="pointer-events-none select-none absolute inset-0 p-4 text-sm leading-relaxed font-sans whitespace-pre-wrap break-words text-transparent overflow-y-scroll"
+              className="pointer-events-none select-none absolute inset-0 p-3.5 text-sm leading-relaxed font-sans whitespace-pre-wrap break-words text-transparent overflow-y-scroll"
             >
               {backdropNodes}
             </div>
@@ -1563,18 +1621,17 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                   handleRedo();
                 }
               }}
-              rows={13}
               placeholder="Dán văn bản hoặc kịch bản hội thoại tiếng Việt, Anh, Trung...&#10;&#10;[Tựa đề] Chuyến Tàu Đêm Mùa Thu&#10;Đêm thu Hà Nội se lạnh...&#10;Minh (trầm ấm, xúc động): Em vẫn nhớ lời hứa năm ấy chứ, Lan?&#10;[Nghỉ 2s]&#10;Lan (nghẹn ngào): Sao em quên được hả anh."
-              className="relative z-10 w-full h-[340px] bg-transparent p-4 text-sm leading-relaxed text-slate-100 caret-cyan-300 placeholder:text-slate-500 focus:outline-none resize-y font-sans overflow-y-scroll"
+              className="siren-script-textarea relative z-10 w-full h-full bg-transparent p-3.5 text-sm leading-relaxed caret-[#5eead4] placeholder:text-[#60748c] focus:outline-none resize-none font-sans overflow-y-scroll"
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9fb0c4]">
             <p>
-              Mẹo: Dùng <code className="text-amber-300">[Tựa đề]</code>,{" "}
-              <code className="text-emerald-300">Tên nhân vật (cảm xúc):</code>,{" "}
-              <code className="text-cyan-300">[Nghỉ 2s]</code> và{" "}
-              <code className="text-emerald-300">[Vuốt chuyển cảnh] [Ting] [Lật sách] [Gõ cửa] [Sấm rền]...</code> (20 SFX · 0 Token).
+              Mẹo: Dùng <code className="text-[#f2dfb0]">[Tựa đề]</code>,{" "}
+              <code className="text-[#5eead4]">Tên nhân vật (cảm xúc):</code>,{" "}
+              <code className="text-[#d6bc84]">[Nghỉ 2s]</code> và{" "}
+              <code className="text-[#5eead4]">[Vuốt chuyển cảnh] [Ting] [Lật sách] [Gõ cửa] [Sấm rền]...</code> (20 SFX · 0 Token).
             </p>
             {longSentences.length > 0 && highlightLongSentences && (
               <button
@@ -1593,15 +1650,16 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
           </div>
         </div>
       )}
+      </div>
 
       {/* Alerts / Editing Feedback / Status Banner */}
       {toolNotice && !errorMessage && (
-        <div className="rounded-xl bg-cyan-950/55 border border-cyan-400/40 px-3.5 py-2 text-xs text-cyan-100 flex items-center justify-between gap-2">
+        <div className="rounded-xl bg-[#0c1624]/90 border border-[#5eead4]/40 px-3.5 py-2 text-xs text-[#f1ece1] flex items-center justify-between gap-2 shrink-0">
           <span>{toolNotice}</span>
           <button
             type="button"
             onClick={() => setToolNotice(null)}
-            className="text-cyan-300/80 hover:text-cyan-100 text-[11px] cursor-pointer"
+            className="text-[#5eead4] hover:text-[#f2dfb0] text-[11px] cursor-pointer"
           >
             Đóng
           </button>
@@ -1619,20 +1677,19 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
         </div>
       )}
 
-      {/* Bottom Action Bar: Tone Preset + Native Foreign Words + Mode + Single CTA */}
-      <div className="pt-2 border-t border-cyan-500/15 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">Cảm xúc chung:</span>
+        {/* Bottom Compact Inline Options Row */}
+        <div className="pt-2 border-t border-[rgba(165,243,252,0.2)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#bfe3f2]">Sắc thái:</span>
               <select
                 aria-label="Chọn cảm xúc chung"
                 value={selectedEmotionIdx}
                 onChange={(e) => onChangeEmotionIdx(Number(e.target.value))}
-                className="rounded-lg bg-[#071622] border border-cyan-500/30 px-2.5 py-1 text-xs text-cyan-100 focus:outline-none focus:border-emerald-400 cursor-pointer"
+                className="rounded-lg bg-[#09253b]/80 border border-[rgba(165,243,252,0.3)] px-2 py-1 text-[11px] text-[#f4fbff] focus:outline-none focus:border-[#67e8f9] cursor-pointer"
               >
                 {EMOTION_PRESETS.map((preset, i) => (
-                  <option key={preset.label} value={i} className="bg-[#081622]">
+                  <option key={preset.label} value={i} className="bg-[#0a263c]">
                     {preset.label}
                   </option>
                 ))}
@@ -1640,113 +1697,110 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
             </div>
 
             <label
-              className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none"
+              className="inline-flex items-center gap-1.5 text-[11px] text-[#bfe3f2] cursor-pointer select-none"
               title="Tự động nhận diện từ tiếng Anh / tiếng Trung xen giữa câu để phát âm chuẩn bản xứ"
             >
               <input
                 type="checkbox"
                 checked={autoNativeForeignPronunciation}
                 onChange={(e) => onChangeAutoNativeForeignPronunciation(e.target.checked)}
-                className="accent-cyan-400 rounded cursor-pointer"
+                className="accent-[#67e8f9] rounded cursor-pointer"
               />
-              <Globe className="w-3.5 h-3.5 text-cyan-300" />
-              <span className="whitespace-nowrap">Phát âm chuẩn từ ngoại ngữ xen câu</span>
+              <Globe className="w-3.5 h-3.5 text-[#67e8f9]" />
+              <span className="whitespace-nowrap">Chuẩn ngoại ngữ xen câu</span>
             </label>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400">Chế độ:</span>
-            <div className="inline-flex rounded-lg bg-[#051019] p-0.5 border border-slate-700/80">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="hidden md:flex items-center gap-1.5 text-[11px] font-mono text-[#bfe3f2] tabular-nums">
+              <span>{parsed.turnCount} câu</span>
+              {parsed.sfxCount > 0 && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="text-[#67e8f9]">{parsed.sfxCount} SFX</span>
+                </>
+              )}
+              {parsed.detectedLanguages.length > 0 && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="text-[#faf0d7] font-semibold">
+                    {parsed.detectedLanguages.map((l) => LANGUAGE_META[l].codeLabel).join("+")}
+                  </span>
+                </>
+              )}
+              {shadowingMute !== "off" && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="text-[#c4b5fd] font-semibold">
+                    {shadowingMute === "mute_male" ? "Tắt Nam" : "Tắt Nữ"}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="inline-flex rounded-lg bg-[#09253b]/80 p-0.5 border border-[rgba(165,243,252,0.28)]">
               <button
                 type="button"
                 onClick={() => onChangeVoiceMode("auto_multi")}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   voiceMode === "auto_multi"
-                    ? "bg-emerald-500/25 text-emerald-200"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-[rgba(103,232,249,0.22)] text-[#f4fbff]"
+                    : "text-[#bfe3f2] hover:text-white"
                 }`}
               >
-                Đa vai thông minh
+                Đa vai
               </button>
               <button
                 type="button"
                 onClick={() => onChangeVoiceMode("single")}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   voiceMode === "single"
-                    ? "bg-cyan-500/25 text-cyan-200"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-[rgba(196,181,253,0.25)] text-[#f4fbff]"
+                    : "text-[#bfe3f2] hover:text-white"
                 }`}
               >
-                1 Giọng toàn bài
+                1 Giọng
               </button>
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Single Centered Glowing Primary CTA */}
-        <div className="flex flex-col items-center gap-2">
-          <button
-            type="button"
-            disabled={isGenerating || parsed.turnCount === 0}
-            onClick={onGenerate}
-            className="siren-cta-glow inline-flex items-center justify-center gap-2.5 px-7 py-3 rounded-xl text-sm font-bold tracking-wide text-[#03131A] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto sm:min-w-[380px]"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                {generationProgressText || "Đang lồng tiếng bằng Gemini 3.8 TTS..."}
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                LỒNG TIẾNG TOÀN BỘ KỊCH BẢN (Tối ưu {Math.max(1, estimatedCalls)} lượt gọi API · Ctrl+Enter)
-              </>
-            )}
-          </button>
-
-          {/* Accurate Live Zero-Token Stats Line */}
-          <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-300/80 tabular-nums">
-            <span>{parsed.charCount.toLocaleString("vi-VN")} ký tự</span>
-            <span className="text-slate-600">·</span>
-            <span>{parsed.characters.length} vai diễn</span>
-            <span className="text-slate-600">·</span>
-            <span>
-              {parsed.turnCount} câu thoại ({parsed.maleTurnCount} Nam / {parsed.femaleTurnCount} Nữ)
-            </span>
-            <span className="text-slate-600">·</span>
-            <span>
-              {parsed.pauseCount} khoảng nghỉ ({parsed.totalPauseSec}s)
-            </span>
-            {parsed.sfxCount > 0 && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-300 font-semibold">{parsed.sfxCount} SFX (0 Token)</span>
-              </>
-            )}
-            {parsed.mixedLangTurnCount > 0 && autoNativeForeignPronunciation && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-cyan-300">{parsed.mixedLangTurnCount} câu đa ngữ bản xứ</span>
-              </>
-            )}
-            {parsed.detectedLanguages.length > 0 && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-cyan-300 font-semibold">
-                  {parsed.detectedLanguages.map((l) => LANGUAGE_META[l].codeLabel).join(" + ")}
-                </span>
-              </>
-            )}
-            {shadowingMute !== "off" && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-amber-300 font-semibold">
-                  Luyện nói: {shadowingMute === "mute_male" ? "Tắt Nam" : "Tắt Nữ"} (0 Token)
-                </span>
-              </>
-            )}
-          </div>
-        </div>
+      {/* Overlapping Iridescent Pearl "WEAVE VOICE" CTA Pill anchored at bottom center edge */}
+      <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 z-20">
+        <button
+          type="button"
+          disabled={isGenerating || parsed.turnCount === 0}
+          onClick={onGenerate}
+          className="tidal-weave-btn inline-flex items-center gap-3 px-6 sm:px-8 py-2 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed whitespace-nowrap"
+        >
+          {isGenerating ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin text-[#09253a]" />
+              <div className="text-left leading-tight">
+                <div className="text-xs sm:text-sm font-bold tracking-wider uppercase">
+                  Đang Dệt Giọng...
+                </div>
+                <div className="text-[9.5px] font-mono opacity-80">
+                  {generationProgressText || "Đang xử lý âm thanh"}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-4 h-4 text-[#0c4a6e]" />
+              <div className="text-center leading-tight">
+                <div className="text-xs sm:text-sm font-bold tracking-[0.12em] uppercase">
+                  Tạo Giọng Đọc
+                </div>
+                <div className="text-[9.5px] font-mono opacity-75">
+                  Lồng tiếng {Math.max(1, estimatedCalls)} API · Ctrl+Enter
+                </div>
+              </div>
+              <AudioLines className="w-4 h-4 text-[#0c4a6e]" />
+            </>
+          )}
+        </button>
       </div>
     </section>
   );
