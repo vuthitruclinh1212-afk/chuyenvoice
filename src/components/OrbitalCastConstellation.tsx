@@ -1284,7 +1284,18 @@ export const OrbitalCastConstellation: React.FC<OrbitalCastConstellationProps> =
               const sizePx = Math.round(
                 62 + Math.min(1, sat.lineCount / maxLineCount) * 44
               ); // 62px..106px proportional to dialogue lineCount
-              const orbUrl = getSatelliteOrbArtwork(sat, idx);
+              const isTargetedFirstOrb = idx === 0;
+              const isTargetedSecondOrb = idx === 1;
+              const isTargetedThirdOrb = idx === 2;
+              const isCustomTransparentOrb =
+                isTargetedFirstOrb || isTargetedSecondOrb || isTargetedThirdOrb;
+              const orbUrl = isTargetedFirstOrb
+                ? "/assets/aistudio/Gemini_Generated_Image_7ed16be70e5d915d_69552b77.png"
+                : isTargetedSecondOrb
+                ? "/assets/aistudio/Gemini_Generated_Image_bf7672b404d2a282_ab9e24df.png"
+                : isTargetedThirdOrb
+                ? "/assets/aistudio/Gemini_Generated_Image_5e808b41b5b82595_efd1ac22.png"
+                : getSatelliteOrbArtwork(sat, idx);
 
               return (
                 <button
@@ -1307,8 +1318,10 @@ export const OrbitalCastConstellation: React.FC<OrbitalCastConstellationProps> =
                       src={orbUrl}
                       alt={sat.name}
                       referrerPolicy="no-referrer"
-                      style={{ mixBlendMode: "screen" }}
-                      className="w-full h-full object-contain scale-[1.18] select-none pointer-events-none"
+                      style={isCustomTransparentOrb ? undefined : { mixBlendMode: "screen" }}
+                      className={`w-full h-full object-contain select-none pointer-events-none ${
+                        isTargetedFirstOrb || isTargetedSecondOrb ? "scale-[1.06]" : "scale-[1.18]"
+                      }`}
                     />
                   </div>
                   {/* Unboxed Typography Directly Below Orb */}

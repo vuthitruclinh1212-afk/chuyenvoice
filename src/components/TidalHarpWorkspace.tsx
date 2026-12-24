@@ -14,7 +14,6 @@ import {
   Wand2,
   Waves,
 } from "lucide-react";
-import { SIREN_ASSETS } from "../assets/sirenAssets";
 import {
   ACOUSTIC_CATEGORY_LABELS,
   ACOUSTIC_PRESETS,
@@ -448,17 +447,12 @@ export const TidalHarpWorkspace: React.FC<TidalHarpWorkspaceProps> = ({
                   {/* AI-Generated Luminous Iridescent Crystal Core floating directly below center orb */}
                   <div className="relative -mt-1 -mb-4 pointer-events-none select-none">
                     <img
-                      src={SIREN_ASSETS.crystalCore}
+                      src="/assets/aistudio/Gemini_Generated_Image_8880349a68c4407a__1__3c33a17d.png"
                       alt="Lõi pha lê cộng hưởng âm thanh"
                       referrerPolicy="no-referrer"
-                      className={`w-28 h-28 sm:w-36 sm:h-36 object-contain tidal-crystal-float ${
+                      className={`w-32 h-32 sm:w-40 sm:h-40 object-contain tidal-crystal-float drop-shadow-[0_0_20px_rgba(165,243,252,0.42)] ${
                         isGenerating ? "is-generating brightness-125" : ""
                       }`}
-                      style={{
-                        mixBlendMode: "screen",
-                        WebkitMaskImage: "radial-gradient(circle, #000 54%, transparent 78%)",
-                        maskImage: "radial-gradient(circle, #000 54%, transparent 78%)",
-                      }}
                     />
                   </div>
                 </div>
