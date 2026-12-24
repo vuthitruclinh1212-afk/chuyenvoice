@@ -8,6 +8,10 @@ import spotlightCaptainUrl from "./images/spotlight_captain_borderless_179809004
 import orbGoldAstrolabeUrl from "./images/orb_gold_astrolabe_1798090045490.jpg";
 import orbPearlSilverUrl from "./images/orb_pearl_silver_1798090047552.jpg";
 import orbVioletMistUrl from "./images/orb_violet_mist_1798090045719.jpg";
+import masterConsoleBgUrl from "./images/master_console_bg_1798105839602.jpg";
+import masterPearlCoreUrl from "./images/master_pearl_core_1798105814970.jpg";
+import masterMedallionGlassUrl from "./images/master_medallion_glass_1798105816320.jpg";
+import masterSirenCavernIconUrl from "./images/master_siren_cavern_icon_1798105816570.jpg";
 
 export const SIREN_ASSETS = {
   // Bespoke AI-generated Tidal Harp Amphitheater suite
@@ -22,6 +26,11 @@ export const SIREN_ASSETS = {
   orbGoldAstrolabe: orbGoldAstrolabeUrl,
   orbPearlSilver: orbPearlSilverUrl,
   orbVioletMist: orbVioletMistUrl,
+  // Bespoke AI-generated Master Acoustic Resonance Console suite
+  masterConsoleBg: masterConsoleBgUrl,
+  masterPearlCore: masterPearlCoreUrl,
+  masterMedallionGlass: masterMedallionGlassUrl,
+  masterSirenCavernIcon: masterSirenCavernIconUrl,
   // Existing studio graphic layers
   bgAbyss: "/assets/bg-abyss.png",
   frameScript: "/assets/frame-script.png",

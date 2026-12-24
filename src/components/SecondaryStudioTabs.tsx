@@ -1,22 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Users,
-  Wand2,
-  Subtitles,
   Download,
   Volume2,
   Play,
   Pause,
   Check,
   Sparkles,
-  Pencil,
-  Upload,
-  AlertCircle,
 } from "lucide-react";
 import {
-  ACOUSTIC_CATEGORY_LABELS,
-  ACOUSTIC_PRESETS,
-  AcousticPresetCategory,
+  AcousticFineTune,
   AcousticPresetId,
   DetectedCharacter,
   SubtitleCue,
@@ -24,14 +17,8 @@ import {
   VoiceId,
   VoiceSynthesisMode,
 } from "../types/studio";
-import {
-  computeScaledCues,
-  parseSrtToCues,
-  scaleEditedCuesBackToBase,
-} from "../utils/subtitleExporter";
-import { formatTimecode } from "../utils/audioEngine";
 import { BronzeFiligreeCorners, MiniSirenWave } from "./SirenChrome";
-import { SrtSyncEditor } from "./SrtSyncEditor";
+import { MasterConsoleStage } from "./MasterConsoleStage";
 
 /**
  * TAB 2: Dàn Diễn Viên — Full Multi-Character Casting Desk (supports 3+ distinct roles!)
@@ -225,299 +212,29 @@ export const CastDirectoryTab: React.FC<{
 };
 
 /**
- * TAB 3: Bàn Trộn Master — Expanded Acoustic EQ Studio & Synchronized Subtitle Timeline (.SRT / .LRC)
+ * TAB 3: Bàn Trộn Master — Acoustic Resonance Arch, Pearl Core & Synced Subtitle/SRT Editor
  */
 export const MasterAcousticSubtitleTab: React.FC<{
   acousticPreset: AcousticPresetId;
   onChangeAcousticPreset: (p: AcousticPresetId) => void;
+  fineTune: AcousticFineTune;
+  onChangeFineTune: (next: AcousticFineTune) => void;
+  onResetFineTune: () => void;
   cues: SubtitleCue[];
   baseDurationSec: number;
   masterDurationSec: number;
   playbackTimeSec: number;
+  waveformPeaks: number[];
+  hasMasterAudio: boolean;
+  isPlaying?: boolean;
+  isProcessingDsp?: boolean;
+  onTogglePlay?: () => void;
   onDownloadSrt: () => void;
   onDownloadLrc: () => void;
   onSeekAudio?: (timeSec: number) => void;
   onUpdateBaseCues?: (nextBaseCues: SubtitleCue[]) => void;
-}> = ({
-  acousticPreset,
-  onChangeAcousticPreset,
-  cues,
-  baseDurationSec,
-  masterDurationSec,
-  playbackTimeSec,
-  onDownloadSrt,
-  onDownloadLrc,
-  onSeekAudio,
-  onUpdateBaseCues,
-}) => {
-  const [categoryFilter, setCategoryFilter] = useState<"all" | AcousticPresetCategory>("all");
-  const [isEditingSrt, setIsEditingSrt] = useState<boolean>(false);
-  const [selectedCueIdx, setSelectedCueIdx] = useState<number>(0);
-  const [srtImportError, setSrtImportError] = useState<string | null>(null);
-  const srtImportInputRef = useRef<HTMLInputElement | null>(null);
-
-  const scaledCues = computeScaledCues(cues, baseDurationSec, masterDurationSec);
-
-  const handleScaledCuesChange = (nextScaledCues: SubtitleCue[]) => {
-    if (!onUpdateBaseCues) return;
-    const nextBase = scaleEditedCuesBackToBase(nextScaledCues, baseDurationSec, masterDurationSec);
-    onUpdateBaseCues(nextBase);
-  };
-
-  const handleImportExternalSrt = async (file: File) => {
-    setSrtImportError(null);
-    try {
-      const content = await file.text();
-      const parsed = parseSrtToCues(content);
-      if (parsed.length === 0) {
-        setSrtImportError(`Không tìm thấy câu phụ đề hợp lệ trong "${file.name}".`);
-        return;
-      }
-      handleScaledCuesChange(parsed);
-      setIsEditingSrt(true);
-    } catch {
-      setSrtImportError(`Không thể đọc tệp "${file.name}".`);
-    }
-  };
-
-  const visiblePresets = ACOUSTIC_PRESETS.filter(
-    (p) => categoryFilter === "all" || p.category === categoryFilter
-  );
-
-  const categoryCounts: Record<AcousticPresetCategory, number> = {
-    studio: ACOUSTIC_PRESETS.filter((p) => p.category === "studio").length,
-    space: ACOUSTIC_PRESETS.filter((p) => p.category === "space").length,
-    fx: ACOUSTIC_PRESETS.filter((p) => p.category === "fx").length,
-  };
-
-  const getCategoryAccent = (cat: AcousticPresetCategory, active: boolean) => {
-    if (active) {
-      return "bg-emerald-500/20 border-emerald-400/55 text-emerald-200";
-    }
-    if (cat === "space") return "bg-cyan-500/10 border-cyan-500/30 text-cyan-200/85";
-    if (cat === "fx") return "bg-amber-500/10 border-amber-500/30 text-amber-200/85";
-    return "bg-[#040D15] border-slate-700 text-slate-400";
-  };
-
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      {/* Left: 14 Web Audio Studio Acoustic Theme Cards with Category Filter */}
-      <section className="lg:col-span-6 relative siren-bronze-panel rounded-2xl p-5 space-y-4">
-        <BronzeFiligreeCorners />
-        <div className="relative z-10 pb-3 border-b border-[#C89246]/30 space-y-3">
-          <div>
-            <h2 className="font-crest text-sm sm:text-base font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
-              <Wand2 className="w-4 h-4 text-emerald-300" />
-              Chủ Đề Âm Học Master ({ACOUSTIC_PRESETS.length} Chủ Đề · 0 Token)
-            </h2>
-            <p className="text-xs text-slate-400 mt-1">
-              Hiệu ứng EQ, hồi âm không gian và giả lập thiết bị được kết xuất trực tiếp trên trình duyệt cho cả nghe thử lẫn file tải về.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCategoryFilter("all")}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
-                categoryFilter === "all"
-                  ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
-                  : "bg-[#05101A] border-slate-700/80 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Tất cả ({ACOUSTIC_PRESETS.length})
-            </button>
-            {(["studio", "space", "fx"] as AcousticPresetCategory[]).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
-                  categoryFilter === cat
-                    ? cat === "space"
-                      ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100"
-                      : cat === "fx"
-                      ? "bg-amber-500/20 border-amber-400/50 text-amber-100"
-                      : "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
-                    : "bg-[#05101A] border-slate-700/80 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {ACOUSTIC_CATEGORY_LABELS[cat]} ({categoryCounts[cat]})
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[430px] overflow-y-auto pr-1">
-          {visiblePresets.map((preset) => {
-            const active = acousticPreset === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onChangeAcousticPreset(preset.id)}
-                className={`w-full text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
-                  active
-                    ? "bg-gradient-to-br from-emerald-950/80 to-cyan-950/70 border-emerald-400/65 shadow-[0_0_16px_rgba(16,185,129,0.16)]"
-                    : "bg-[#061522]/85 border-cyan-500/20 hover:border-cyan-400/45"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-[13px] font-semibold text-slate-100 leading-snug">
-                    {preset.name}
-                  </span>
-                  <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${getCategoryAccent(
-                      preset.category,
-                      active
-                    )}`}
-                  >
-                    {preset.shortLabel}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">{preset.description}</p>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Right: Synchronized Subtitle Timeline (.SRT / .LRC) & Manual Sync Editor */}
-      <section className="lg:col-span-6 relative siren-abyss-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
-          <div>
-            <h2 className="font-crest text-sm sm:text-base font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
-              <Subtitles className="w-4 h-4 text-amber-300" />
-              Phụ Đề Đồng Bộ Thời Gian (.SRT / .LRC)
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Bấm vào từng câu để tua nhanh âm thanh, hoặc bật Chỉnh sửa .SRT để cân lại mốc thời gian và lời thoại.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {onUpdateBaseCues && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setIsEditingSrt((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
-                    isEditingSrt
-                      ? "bg-emerald-500/25 border-emerald-400/55 text-emerald-100"
-                      : "bg-[#082233] hover:bg-[#0E324B] border-cyan-400/45 text-cyan-100"
-                  }`}
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  {isEditingSrt ? "Xong & Đồng bộ" : "Chỉnh sửa .SRT"}
-                </button>
-
-                <input
-                  ref={srtImportInputRef}
-                  type="file"
-                  accept=".srt,.vtt,.lrc,text/plain"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleImportExternalSrt(f);
-                    e.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => srtImportInputRef.current?.click()}
-                  title="Nạp file .SRT từ máy để thay thế và đồng bộ với âm thanh Master"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#051420] hover:bg-[#0B2336] border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Upload className="w-3.5 h-3.5 text-cyan-300" />
-                  Nạp .SRT
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              disabled={scaledCues.length === 0}
-              onClick={onDownloadSrt}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-xs font-semibold text-amber-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Tải .SRT
-            </button>
-            <button
-              type="button"
-              disabled={scaledCues.length === 0}
-              onClick={onDownloadLrc}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Tải .LRC
-            </button>
-          </div>
-        </div>
-
-        {srtImportError && (
-          <div className="rounded-xl bg-rose-950/60 border border-rose-400/45 px-3 py-2 flex items-start gap-2 text-xs text-rose-100">
-            <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
-            <span>{srtImportError}</span>
-          </div>
-        )}
-
-        {isEditingSrt && onUpdateBaseCues ? (
-          <SrtSyncEditor
-            cues={scaledCues}
-            playbackTimeSec={playbackTimeSec}
-            selectedIndex={selectedCueIdx}
-            onSelectIndex={setSelectedCueIdx}
-            onSeekAudio={(sec) => onSeekAudio?.(sec)}
-            onChangeCues={handleScaledCuesChange}
-            maxListHeightClass="max-h-[380px]"
-          />
-        ) : (
-          <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-            {scaledCues.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400 rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/25">
-                Hãy tạo bản thu ở tab Kịch Bản hoặc bấm "Nạp .SRT" để sinh mốc thời gian phụ đề đồng bộ (.SRT / .LRC).
-              </div>
-            ) : (
-              scaledCues.map((cue, idx) => {
-                const isActive =
-                  playbackTimeSec > 0 &&
-                  playbackTimeSec >= cue.startSec &&
-                  playbackTimeSec <= cue.endSec + 0.15;
-                return (
-                  <button
-                    key={`${cue.index}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCueIdx(idx);
-                      onSeekAudio?.(cue.startSec);
-                    }}
-                    title="Bấm để phát từ mốc thời gian câu này"
-                    className={`w-full text-left rounded-xl border px-3.5 py-2.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                      isActive
-                        ? "bg-emerald-950/60 border-emerald-400/60"
-                        : "bg-[#061522]/80 border-slate-800 hover:border-cyan-500/45"
-                    }`}
-                  >
-                    <div className="font-mono text-[11px] text-cyan-300 tabular-nums shrink-0 pt-0.5 flex items-center gap-1.5">
-                      <Play className="w-3 h-3 text-cyan-300/80 shrink-0" />
-                      <span>
-                        {formatTimecode(cue.startSec)} → {formatTimecode(cue.endSec)}
-                      </span>
-                    </div>
-                    <div className="min-w-0 flex-1 text-xs">
-                      <span className="font-bold text-amber-200 mr-1.5">[{cue.speakerName}]</span>
-                      <span className="text-slate-200">{cue.text}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        )}
-      </section>
-    </div>
-  );
+}> = (props) => {
+  return <MasterConsoleStage {...props} />;
 };
 
 /**

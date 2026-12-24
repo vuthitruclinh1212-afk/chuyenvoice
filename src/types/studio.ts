@@ -241,6 +241,30 @@ export interface AcousticPresetInfo {
   description: string;
 }
 
+export interface AcousticFineTune {
+  warmthDb: number;       // -6.0 .. +8.0 dB
+  clarityPct: number;     // 0 .. 100 %
+  reverbDepthPct: number; // 0 .. 100 %
+  masterLufs: number;     // -24.0 .. -9.0 LUFS
+}
+
+export const ACOUSTIC_PRESET_DEFAULTS: Record<AcousticPresetId, AcousticFineTune> = {
+  clean_studio: { warmthDb: 0.0, clarityPct: 50, reverbDepthPct: 0, masterLufs: -14.0 },
+  warm_broadcast: { warmthDb: 4.2, clarityPct: 62, reverbDepthPct: 6, masterLufs: -14.0 },
+  midnight_radio: { warmthDb: 5.2, clarityPct: 48, reverbDepthPct: 16, masterLufs: -14.5 },
+  asmr_whisper: { warmthDb: 2.8, clarityPct: 86, reverbDepthPct: 4, masterLufs: -16.0 },
+  documentary_cinema: { warmthDb: 4.6, clarityPct: 74, reverbDepthPct: 18, masterLufs: -13.5 },
+  story_hall: { warmthDb: 1.8, clarityPct: 60, reverbDepthPct: 38, masterLufs: -15.0 },
+  cathedral_echo: { warmthDb: 1.4, clarityPct: 64, reverbDepthPct: 78, masterLufs: -15.5 },
+  abyss_cave: { warmthDb: 4.2, clarityPct: 78, reverbDepthPct: 64, masterLufs: -14.0 },
+  stage_auditorium: { warmthDb: 2.0, clarityPct: 72, reverbDepthPct: 42, masterLufs: -14.5 },
+  underwater_dream: { warmthDb: 4.0, clarityPct: 26, reverbDepthPct: 68, masterLufs: -15.5 },
+  phone_call: { warmthDb: -2.5, clarityPct: 66, reverbDepthPct: 4, masterLufs: -14.5 },
+  vintage_cassette: { warmthDb: 3.4, clarityPct: 38, reverbDepthPct: 10, masterLufs: -15.0 },
+  walkie_talkie: { warmthDb: -3.5, clarityPct: 74, reverbDepthPct: 5, masterLufs: -14.0 },
+  station_pa: { warmthDb: -1.5, clarityPct: 68, reverbDepthPct: 56, masterLufs: -13.5 },
+};
+
 export const ACOUSTIC_CATEGORY_LABELS: Record<AcousticPresetCategory, string> = {
   studio: "Phòng thu & Podcast",
   space: "Điện ảnh & Không gian",

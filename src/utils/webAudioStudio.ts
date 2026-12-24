@@ -1,4 +1,4 @@
-import type { AcousticPresetId } from "../types/studio";
+import { ACOUSTIC_PRESET_DEFAULTS, type AcousticFineTune, type AcousticPresetId } from "../types/studio";
 import { encodePcmToWavBuffer } from "./audioDspCore";
 
 /**
@@ -91,27 +91,39 @@ function createSaturationCurve(amount: number, mode: "warm" | "grit" = "grit"): 
   return curve;
 }
 
-function getExtraTailSeconds(preset: AcousticPresetId): number {
+function getExtraTailSeconds(preset: AcousticPresetId, fineTune?: AcousticFineTune): number {
+  let base = 0;
   switch (preset) {
     case "cathedral_echo":
-      return 1.6;
+      base = 1.6;
+      break;
     case "abyss_cave":
-      return 1.35;
+      base = 1.35;
+      break;
     case "station_pa":
-      return 1.1;
+      base = 1.1;
+      break;
     case "underwater_dream":
-      return 0.95;
+      base = 0.95;
+      break;
     case "story_hall":
-      return 0.75;
+      base = 0.75;
+      break;
     case "stage_auditorium":
-      return 0.6;
+      base = 0.6;
+      break;
     case "documentary_cinema":
-      return 0.35;
+      base = 0.35;
+      break;
     case "midnight_radio":
-      return 0.2;
+      base = 0.2;
+      break;
     default:
-      return 0;
+      base = 0;
+      break;
   }
+  const extraDepth = fineTune ? (fineTune.reverbDepthPct > 18 ? 0.9 + (fineTune.reverbDepthPct / 100) * 0.6 : 0) : 0;
+  return Math.max(base, extraDepth);
 }
 
 function createBiquad(
@@ -153,9 +165,19 @@ function createCompressor(
  */
 export async function applyAcousticPresetToWav(
   inputWavBuffer: ArrayBuffer,
-  preset: AcousticPresetId
+  preset: AcousticPresetId,
+  fineTune?: AcousticFineTune
 ): Promise<{ wavBuffer: ArrayBuffer; wavBlob: Blob; sampleRate: number; durationSec: number }> {
-  if (preset === "clean_studio") {
+  const defaultTune = ACOUSTIC_PRESET_DEFAULTS[preset];
+  const activeTune: AcousticFineTune = fineTune ?? defaultTune;
+  const isNeutralClean =
+    preset === "clean_studio" &&
+    Math.abs(activeTune.warmthDb - defaultTune.warmthDb) < 0.08 &&
+    Math.abs(activeTune.clarityPct - defaultTune.clarityPct) < 1.5 &&
+    Math.abs(activeTune.reverbDepthPct - defaultTune.reverbDepthPct) < 1.5 &&
+    Math.abs(activeTune.masterLufs - defaultTune.masterLufs) < 0.15;
+
+  if (isNeutralClean) {
     const blob = new Blob([inputWavBuffer], { type: "audio/wav" });
     const view = new DataView(inputWavBuffer);
     const sr = inputWavBuffer.byteLength >= 28 ? view.getUint32(24, true) || 24000 : 24000;
@@ -180,7 +202,7 @@ export async function applyAcousticPresetToWav(
     await tempCtx.close().catch(() => {});
 
     const targetSampleRate = decoded.sampleRate || 24000;
-    const extraTailSamples = Math.floor(targetSampleRate * getExtraTailSeconds(preset));
+    const extraTailSamples = Math.floor(targetSampleRate * getExtraTailSeconds(preset, activeTune));
     const totalSamples = decoded.length + extraTailSamples;
     const offline = new OfflineCtx(1, totalSamples, targetSampleRate);
 
@@ -191,7 +213,53 @@ export async function applyAcousticPresetToWav(
     const safetyLimiter = createCompressor(offline, -2.5, 12, 4, 0.002, 0.08);
     safetyLimiter.connect(offline.destination);
 
+    // Fine-tuning mastering stage routed between presetBus and safetyLimiter
+    const presetBus = offline.createGain();
+    presetBus.gain.value = 1;
+
+    const warmthDeltaDb = Math.max(-9, Math.min(9, activeTune.warmthDb - defaultTune.warmthDb));
+    const clarityDeltaDb = Math.max(-7, Math.min(7, ((activeTune.clarityPct - defaultTune.clarityPct) / 50) * 4.5));
+    const reverbDelta = (activeTune.reverbDepthPct - defaultTune.reverbDepthPct) / 100;
+    const lufsDeltaDb = Math.max(-10, Math.min(8, activeTune.masterLufs - defaultTune.masterLufs));
+
+    const tuneWarmth = createBiquad(offline, "lowshelf", 185, warmthDeltaDb);
+    const tuneClarity = createBiquad(offline, "peaking", 3200, clarityDeltaDb, 1.05);
+    const tuneDry = offline.createGain();
+    tuneDry.gain.value = Math.max(0.68, 1 - Math.max(0, reverbDelta) * 0.25);
+
+    const lufsMakeup = offline.createGain();
+    lufsMakeup.gain.value = Math.max(0.28, Math.min(2.4, Math.pow(10, lufsDeltaDb / 20)));
+
+    presetBus.connect(tuneWarmth);
+    tuneWarmth.connect(tuneClarity);
+    tuneClarity.connect(tuneDry);
+    tuneDry.connect(lufsMakeup);
+
+    if (reverbDelta > 0.015) {
+      const fineConv = offline.createConvolver();
+      fineConv.buffer = createProceduralImpulse(offline, {
+        durationSec: 1.25 + reverbDelta * 0.9,
+        decay: 2.5,
+        damping: 0.66,
+        preDelaySec: 0.018,
+        seed: 71943,
+      });
+      const fineWetLp = createBiquad(offline, "lowpass", 3400);
+      const fineWetGain = offline.createGain();
+      fineWetGain.gain.value = Math.min(0.58, reverbDelta * 0.56);
+      tuneClarity.connect(fineConv);
+      fineConv.connect(fineWetLp);
+      fineWetLp.connect(fineWetGain);
+      fineWetGain.connect(lufsMakeup);
+    }
+
+    lufsMakeup.connect(safetyLimiter);
+
     switch (preset) {
+      case "clean_studio": {
+        source.connect(presetBus);
+        break;
+      }
       case "warm_broadcast": {
         const hp = createBiquad(offline, "highpass", 75);
         const lowWarmth = createBiquad(offline, "lowshelf", 185, 4.2);
@@ -207,7 +275,7 @@ export async function applyAcousticPresetToWav(
         presence.connect(deEsser);
         deEsser.connect(comp);
         comp.connect(makeup);
-        makeup.connect(safetyLimiter);
+        makeup.connect(presetBus);
         break;
       }
 
@@ -248,7 +316,7 @@ export async function applyAcousticPresetToWav(
         boothConv.connect(boothWet);
         boothWet.connect(outGain);
 
-        outGain.connect(safetyLimiter);
+        outGain.connect(presetBus);
         break;
       }
 
@@ -269,7 +337,7 @@ export async function applyAcousticPresetToWav(
         breathAir.connect(shimmer);
         shimmer.connect(gentleComp);
         gentleComp.connect(makeup);
-        makeup.connect(safetyLimiter);
+        makeup.connect(presetBus);
         break;
       }
 
@@ -309,7 +377,7 @@ export async function applyAcousticPresetToWav(
         theaterConv.connect(wetGain);
         wetGain.connect(makeup);
 
-        makeup.connect(safetyLimiter);
+        makeup.connect(presetBus);
         break;
       }
 
@@ -339,7 +407,7 @@ export async function applyAcousticPresetToWav(
         wetFilter.connect(wetGain);
         wetGain.connect(comp);
 
-        comp.connect(safetyLimiter);
+        comp.connect(presetBus);
         break;
       }
 
@@ -374,7 +442,7 @@ export async function applyAcousticPresetToWav(
         wetLp.connect(wet);
         wet.connect(comp);
 
-        comp.connect(safetyLimiter);
+        comp.connect(presetBus);
         break;
       }
 
@@ -433,7 +501,7 @@ export async function applyAcousticPresetToWav(
         wetLp.connect(wetGain);
         wetGain.connect(comp);
 
-        comp.connect(safetyLimiter);
+        comp.connect(presetBus);
         break;
       }
 
@@ -472,7 +540,7 @@ export async function applyAcousticPresetToWav(
         wetLp.connect(wet);
         wet.connect(comp);
 
-        comp.connect(safetyLimiter);
+        comp.connect(presetBus);
         break;
       }
 
@@ -509,7 +577,7 @@ export async function applyAcousticPresetToWav(
         conv.connect(wetGain);
         wetGain.connect(makeup);
 
-        makeup.connect(safetyLimiter);
+        makeup.connect(presetBus);
         break;
       }
 
@@ -529,7 +597,7 @@ export async function applyAcousticPresetToWav(
         midBoost.connect(shaper);
         shaper.connect(comp);
         comp.connect(trim);
-        trim.connect(safetyLimiter);
+        trim.connect(presetBus);
         break;
       }
 
@@ -552,7 +620,7 @@ export async function applyAcousticPresetToWav(
         hissGain.gain.value = 0.008;
         hissSource.connect(hissBp);
         hissBp.connect(hissGain);
-        hissGain.connect(safetyLimiter);
+        hissGain.connect(presetBus);
         hissSource.start(0);
 
         source.connect(hp);
@@ -562,7 +630,7 @@ export async function applyAcousticPresetToWav(
         tapeBump.connect(tapeSat);
         tapeSat.connect(comp);
         comp.connect(makeup);
-        makeup.connect(safetyLimiter);
+        makeup.connect(presetBus);
         break;
       }
 
@@ -584,7 +652,7 @@ export async function applyAcousticPresetToWav(
         staticGain.gain.value = 0.012;
         staticSource.connect(staticBp);
         staticBp.connect(staticGain);
-        staticGain.connect(safetyLimiter);
+        staticGain.connect(presetBus);
         staticSource.start(0);
 
         source.connect(hp);
@@ -593,7 +661,7 @@ export async function applyAcousticPresetToWav(
         nasal.connect(grit);
         grit.connect(comp);
         comp.connect(trim);
-        trim.connect(safetyLimiter);
+        trim.connect(presetBus);
         break;
       }
 
@@ -647,7 +715,7 @@ export async function applyAcousticPresetToWav(
         wetGain.connect(comp);
 
         comp.connect(trim);
-        trim.connect(safetyLimiter);
+        trim.connect(presetBus);
         break;
       }
     }

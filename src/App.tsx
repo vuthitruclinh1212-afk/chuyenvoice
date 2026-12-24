@@ -11,6 +11,8 @@ import {
   Loader2,
 } from "lucide-react";
 import {
+  ACOUSTIC_PRESET_DEFAULTS,
+  AcousticFineTune,
   AcousticPresetId,
   AmbientBgmId,
   CustomVoiceProfile,
@@ -206,6 +208,9 @@ export default function App() {
   const [pauseBetweenMs, setPauseBetweenMs] = useState<number>(0);
   const [shadowingMute, setShadowingMute] = useState<ShadowingMuteMode>("off");
   const [acousticPreset, setAcousticPreset] = useState<AcousticPresetId>("clean_studio");
+  const [acousticFineTune, setAcousticFineTune] = useState<AcousticFineTune>(() => ({
+    ...ACOUSTIC_PRESET_DEFAULTS.clean_studio,
+  }));
   const [bgmId, setBgmId] = useState<AmbientBgmId>("none");
   const [bgmVolume, setBgmVolume] = useState<number>(0.22);
   const [autoDucking, setAutoDucking] = useState<boolean>(true);
@@ -224,6 +229,12 @@ export default function App() {
   const [masterDurationSec, setMasterDurationSec] = useState<number>(0);
   const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
   const [playbackTimeSec, setPlaybackTimeSec] = useState<number>(0);
+  const [isMasterPlaying, setIsMasterPlaying] = useState<boolean>(false);
+
+  const handleChangeAcousticPreset = useCallback((nextPreset: AcousticPresetId) => {
+    setAcousticPreset(nextPreset);
+    setAcousticFineTune({ ...ACOUSTIC_PRESET_DEFAULTS[nextPreset] });
+  }, []);
 
   // Operational States
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -344,7 +355,11 @@ export default function App() {
         if (myVersion !== dspRequestVersionRef.current) return;
 
         // Step 2: 0-Token Web Audio API Studio Acoustic Preset (OfflineAudioContext)
-        const acousticOut = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
+        const acousticOut = await applyAcousticPresetToWav(
+          dspOut.wavBuffer,
+          acousticPreset,
+          acousticFineTune
+        );
         if (myVersion !== dspRequestVersionRef.current) return;
 
         // Step 3: 0-Token Built-in / Uploaded Background Music + Sidechain Auto-Ducking
@@ -384,6 +399,7 @@ export default function App() {
     pauseBetweenMs,
     shadowingMute,
     acousticPreset,
+    acousticFineTune,
     bgmId,
     bgmVolume,
     autoDucking,
@@ -615,7 +631,11 @@ export default function App() {
         pauseBetweenMs,
         shadowingMute
       );
-      const acousticOut = await applyAcousticPresetToWav(dspOut.wavBuffer, acousticPreset);
+      const acousticOut = await applyAcousticPresetToWav(
+        dspOut.wavBuffer,
+        acousticPreset,
+        acousticFineTune
+      );
       const mastered = applyBackgroundMixToWav(acousticOut.wavBuffer, {
         bgmId,
         bgmVolume,
@@ -987,12 +1007,18 @@ export default function App() {
           style={{ transform: "translate3d(0px, 0px, 0) scale(1.03)" }}
         >
           <img
-            src={activeTab === "cast" ? SIREN_ASSETS.nocturnalCastBg : SIREN_ASSETS.amphitheaterBg}
+            src={
+              activeTab === "cast"
+                ? SIREN_ASSETS.nocturnalCastBg
+                : activeTab === "master"
+                ? SIREN_ASSETS.masterConsoleBg
+                : SIREN_ASSETS.amphitheaterBg
+            }
             alt=""
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover object-center select-none transition-all duration-500 ${
-              activeTab === "cast"
-                ? "brightness-[1.08] contrast-[1.05] saturate-[1.1]"
+              activeTab === "cast" || activeTab === "master"
+                ? "brightness-[1.06] contrast-[1.06] saturate-[1.08]"
                 : "brightness-[1.06] contrast-[1.03] saturate-[1.08]"
             }`}
           />
@@ -1004,6 +1030,8 @@ export default function App() {
             background:
               activeTab === "cast"
                 ? "radial-gradient(ellipse 58% 48% at 44% 0%, rgba(165, 243, 252, 0.34) 0%, rgba(56, 189, 248, 0.14) 44%, transparent 78%), linear-gradient(180deg, rgba(4, 24, 38, 0.08) 0%, rgba(4, 20, 34, 0.14) 62%, rgba(2, 12, 22, 0.42) 100%)"
+                : activeTab === "master"
+                ? "radial-gradient(ellipse 62% 48% at 50% 0%, rgba(103, 232, 249, 0.24) 0%, rgba(14, 116, 144, 0.12) 48%, transparent 78%), linear-gradient(180deg, rgba(3, 18, 30, 0.14) 0%, rgba(3, 16, 28, 0.22) 60%, rgba(2, 10, 18, 0.62) 100%)"
                 : "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
           }}
         />
@@ -1153,7 +1181,7 @@ export default function App() {
             shadowingMute={shadowingMute}
             onChangeShadowingMute={setShadowingMute}
             acousticPreset={acousticPreset}
-            onChangeAcousticPreset={setAcousticPreset}
+            onChangeAcousticPreset={handleChangeAcousticPreset}
             bgmId={bgmId}
             onChangeBgmId={setBgmId}
             bgmVolume={bgmVolume}
@@ -1239,11 +1267,21 @@ export default function App() {
         {activeTab === "master" && (
           <MasterAcousticSubtitleTab
             acousticPreset={acousticPreset}
-            onChangeAcousticPreset={setAcousticPreset}
+            onChangeAcousticPreset={handleChangeAcousticPreset}
+            fineTune={acousticFineTune}
+            onChangeFineTune={setAcousticFineTune}
+            onResetFineTune={() =>
+              setAcousticFineTune({ ...ACOUSTIC_PRESET_DEFAULTS[acousticPreset] })
+            }
             cues={baseCues}
             baseDurationSec={baseDurationSec}
             masterDurationSec={masterDurationSec}
             playbackTimeSec={playbackTimeSec}
+            waveformPeaks={waveformPeaks}
+            hasMasterAudio={Boolean(masterAudioUrl)}
+            isPlaying={isMasterPlaying}
+            isProcessingDsp={isProcessingDsp}
+            onTogglePlay={() => masterDeckRef.current?.togglePlayPause()}
             onDownloadSrt={handleDownloadSrt}
             onDownloadLrc={handleDownloadLrc}
             onSeekAudio={(timeSec) => {
@@ -1370,7 +1408,7 @@ export default function App() {
               shadowingMute={shadowingMute}
               onChangeShadowingMute={setShadowingMute}
               acousticPreset={acousticPreset}
-              onChangeAcousticPreset={setAcousticPreset}
+              onChangeAcousticPreset={handleChangeAcousticPreset}
               bgmId={bgmId}
               onChangeBgmId={setBgmId}
               bgmVolume={bgmVolume}
@@ -1389,6 +1427,7 @@ export default function App() {
               baseDurationSec={baseDurationSec}
               voiceMode={voiceMode}
               onPlaybackTimeUpdate={setPlaybackTimeSec}
+              onPlayingChange={setIsMasterPlaying}
             />
           </div>
         )}

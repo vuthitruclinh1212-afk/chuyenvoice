@@ -66,6 +66,7 @@ interface MasterExportDeckProps {
   baseDurationSec?: number;
   voiceMode?: VoiceSynthesisMode;
   onPlaybackTimeUpdate?: (timeSec: number) => void;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 interface AudioAnalyserGraph {
@@ -97,6 +98,7 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
       cues = [],
       baseDurationSec = 0,
       onPlaybackTimeUpdate,
+      onPlayingChange,
     },
     ref
   ) => {
@@ -158,6 +160,10 @@ export const MasterExportDeck = forwardRef<MasterDeckHandle, MasterExportDeckPro
     useEffect(() => {
       setDuration(masterDurationSec);
     }, [masterDurationSec]);
+
+    useEffect(() => {
+      onPlayingChange?.(isPlaying);
+    }, [isPlaying, onPlayingChange]);
 
     useEffect(() => {
       if (audioRef.current) {
