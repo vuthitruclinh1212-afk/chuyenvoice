@@ -1586,7 +1586,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
           )}
 
           {/* Synchronized Highlight Backdrop + Raw Script Textarea */}
-          <div className="relative flex-1 min-h-[210px] sm:min-h-[240px] rounded-xl bg-[#09273d]/55 border border-[rgba(165,243,252,0.3)] focus-within:border-[#67e8f9]/85 focus-within:ring-1 focus-within:ring-[#67e8f9]/35 overflow-hidden">
+          <div className="relative flex-1 min-h-[240px] sm:min-h-[270px] flex flex-col rounded-xl bg-[#09273d]/55 border border-[rgba(165,243,252,0.3)] focus-within:border-[#67e8f9]/85 focus-within:ring-1 focus-within:ring-[#67e8f9]/35 overflow-hidden">
             <div
               ref={backdropRef}
               aria-hidden="true"
@@ -1622,7 +1622,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
                 }
               }}
               placeholder="Dán văn bản hoặc kịch bản hội thoại tiếng Việt, Anh, Trung...&#10;&#10;[Tựa đề] Chuyến Tàu Đêm Mùa Thu&#10;Đêm thu Hà Nội se lạnh...&#10;Minh (trầm ấm, xúc động): Em vẫn nhớ lời hứa năm ấy chứ, Lan?&#10;[Nghỉ 2s]&#10;Lan (nghẹn ngào): Sao em quên được hả anh."
-              className="siren-script-textarea relative z-10 w-full h-full bg-transparent p-3.5 text-sm leading-relaxed caret-[#5eead4] placeholder:text-[#60748c] focus:outline-none resize-none font-sans overflow-y-scroll"
+              className="siren-script-textarea relative z-10 w-full flex-1 min-h-[240px] sm:min-h-[270px] bg-transparent p-3.5 text-sm leading-relaxed caret-[#5eead4] placeholder:text-[#60748c] focus:outline-none resize-none font-sans overflow-y-scroll"
             />
           </div>
 
