@@ -2,32 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Pause,
-  Download,
-  Pencil,
-  Check,
-  X,
-  Trash2,
   Search,
   History,
-  Subtitles,
   Loader2,
-  FileEdit,
-  ArrowUpRight,
-  Save,
-  ListMusic,
-  Moon,
-  SkipBack,
-  SkipForward,
   Repeat,
   Plus,
   ChevronUp,
   ChevronDown,
   Volume2,
   Upload,
-  FileAudio,
+  Moon,
+  X,
+  SkipBack,
+  SkipForward,
+  Sparkles,
 } from "lucide-react";
 import {
-  ACOUSTIC_PRESETS,
   ExportQualityKey,
   HistoryRecordMeta,
   LANGUAGE_META,
@@ -36,7 +26,6 @@ import {
 } from "../types/studio";
 import {
   convertWavBufferToExportAsync,
-  formatFileSize,
   formatTimecode,
   triggerBlobDownload,
 } from "../utils/audioEngine";
@@ -49,9 +38,34 @@ import {
   saveSleepUploadTrack,
 } from "../utils/historyStorage";
 import { generateSrtContent } from "../utils/subtitleExporter";
-import { BronzeFiligreeCorners } from "./SirenChrome";
+import { SIREN_ASSETS } from "../assets/sirenAssets";
+import { GoldDossierCorners } from "./SirenChrome";
+import { ArchiveScrollCard } from "./ArchiveScrollCard";
+import { MoonPhaseSleepDial } from "./MoonPhaseSleepDial";
+import { SlumberSleepOverlay } from "./SlumberSleepOverlay";
 
 const SLEEP_QUEUE_STORAGE_KEY = "voxstage_sleep_queue_ids_v1";
+const SLEEP_REPEATS_STORAGE_KEY = "voxstage_sleep_queue_repeats_v1";
+const SLEEP_PAUSE_SEC_STORAGE_KEY = "voxstage_sleep_pause_sec_v1";
+const FAVORITE_IDS_STORAGE_KEY = "voxstage_favorite_history_ids_v1";
+
+type ArchiveCategoryFilter = "all" | "calm" | "stories" | "favorites";
+type TrackRepeatSetting = 1 | 2 | 3 | "inf";
+
+const CALM_PRESET_IDS = new Set([
+  "asmr_whisper",
+  "midnight_radio",
+  "underwater_dream",
+  "warm_broadcast",
+  "abyss_cave",
+]);
+
+const STORY_PRESET_IDS = new Set([
+  "story_hall",
+  "documentary_cinema",
+  "cathedral_echo",
+  "stage_auditorium",
+]);
 
 function readAudioFileDurationSec(file: Blob): Promise<number> {
   return new Promise((resolve) => {
@@ -108,6 +122,87 @@ interface ConversionHistoryPanelProps {
   onDelete: (id: string) => void;
 }
 
+/**
+ * Mirror-water luminous wave flanking the bottom docked sleep player orb.
+ */
+const MirrorPlayerWave: React.FC<{ isPlaying: boolean }> = ({ isPlaying }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let rafId = 0;
+    const render = (now: number) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const wTarget = Math.round(rect.width * dpr);
+      const hTarget = Math.round(rect.height * dpr);
+      if (canvas.width !== wTarget || canvas.height !== hTarget) {
+        canvas.width = wTarget;
+        canvas.height = hTarget;
+      }
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const w = rect.width;
+      const h = rect.height;
+      const midY = h * 0.5;
+      ctx.clearRect(0, 0, w, h);
+
+      const shift = isPlaying && !prefersReducedMotion ? now * 0.0022 : 0.6;
+
+      const drawRibbon = (freq: number, offset: number, cEdge: string, cMid: string) => {
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(0.18, cEdge);
+        grad.addColorStop(0.5, cMid);
+        grad.addColorStop(0.82, cEdge);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+
+        ctx.save();
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.6;
+        ctx.shadowBlur = isPlaying ? 10 : 5;
+        ctx.shadowColor = cMid;
+        ctx.beginPath();
+        for (let i = 0; i <= 140; i++) {
+          const t = i / 140;
+          const x = t * w;
+          const env = Math.pow(Math.sin(Math.PI * t), 0.9);
+          const amp = (isPlaying ? 14 : 9) * env;
+          const y = midY + Math.sin(t * Math.PI * freq + shift + offset) * amp;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      drawRibbon(7.2, 0.0, "rgba(230,211,167,0.55)", "rgba(250,240,215,0.92)");
+      drawRibbon(5.4, 2.2, "rgba(103,232,249,0.55)", "rgba(103,232,249,0.88)");
+      ctx.restore();
+
+      if (isPlaying && !prefersReducedMotion) {
+        rafId = window.requestAnimationFrame(render);
+      }
+    };
+
+    render(performance.now());
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying]);
+
+  return <canvas ref={canvasRef} className="w-full h-11 block pointer-events-none select-none" />;
+};
+
 export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   records,
   onRename,
@@ -115,24 +210,32 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   onLoadScriptToEditor,
   onDelete,
 }) => {
+  const [categoryFilter, setCategoryFilter] = useState<ArchiveCategoryFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [langFilter, setLangFilter] = useState<LanguageCode | "all">("all");
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(FAVORITE_IDS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Preview audio player (from clicking Play on an Archive Scroll)
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [previewCurrentSec, setPreviewCurrentSec] = useState<number>(0);
+  const [previewDurationSec, setPreviewDurationSec] = useState<number>(0);
   const [loadingPlayId, setLoadingPlayId] = useState<string | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState("");
-  const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
-  const [draftScript, setDraftScript] = useState("");
-  const [savingScriptId, setSavingScriptId] = useState<string | null>(null);
   const [rowQualityMap, setRowQualityMap] = useState<Record<string, ExportQualityKey>>({});
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const activeUrlRef = useRef<string | null>(null);
 
-  // --- #10 Sequential Playlist Queue + Progressive Sleep Fade-Out Timer ---
-  const [showQueuePanel, setShowQueuePanel] = useState<boolean>(false);
+  // --- Slumber Tide Queue & Moon-Phase Sleep Dial State ---
   const [queueIds, setQueueIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(SLEEP_QUEUE_STORAGE_KEY);
@@ -142,21 +245,53 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       return [];
     }
   });
+
+  const [queueRepeats, setQueueRepeats] = useState<Record<string, TrackRepeatSetting>>(() => {
+    try {
+      const raw = localStorage.getItem(SLEEP_REPEATS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const [pauseBetweenTracksSec, setPauseBetweenTracksSec] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(SLEEP_PAUSE_SEC_STORAGE_KEY);
+      const num = raw ? Number(raw) : 5;
+      return Number.isFinite(num) && num >= 0 ? num : 5;
+    } catch {
+      return 5;
+    }
+  });
+
   const [externalSleepTracks, setExternalSleepTracks] = useState<SleepExternalTrackMeta[]>([]);
   const [externalTracksLoaded, setExternalTracksLoaded] = useState<boolean>(false);
   const [isDraggingSleepFiles, setIsDraggingSleepFiles] = useState<boolean>(false);
   const [isUploadingSleepFiles, setIsUploadingSleepFiles] = useState<boolean>(false);
   const [sleepUploadNotice, setSleepUploadNotice] = useState<string | null>(null);
+
   const [queueIndex, setQueueIndex] = useState<number>(0);
   const [queueIsPlaying, setQueueIsPlaying] = useState<boolean>(false);
   const [queueLoading, setQueueLoading] = useState<boolean>(false);
-  const [queueLoop, setQueueLoop] = useState<boolean>(false);
-  const [sleepMinutesPreset, setSleepMinutesPreset] = useState<number>(0); // 0 = off
-  const [customSleepMinutes, setCustomSleepMinutes] = useState<string>("20");
-  const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
-  const [fadeOutWindowSec, setFadeOutWindowSec] = useState<number>(30);
-  const [currentFadeGain, setCurrentFadeGain] = useState<number>(1);
+  const [queueLoop, setQueueLoop] = useState<boolean>(true);
+  const [queueCurrentSec, setQueueCurrentSec] = useState<number>(0);
+  const [queueDurationSec, setQueueDurationSec] = useState<number>(0);
+  const [pauseCountdownSec, setPauseCountdownSec] = useState<number>(0);
 
+  // Dial armed preset (45 min default matching mockup, ticks down actively when playing)
+  const [sleepMinutesPreset, setSleepMinutesPreset] = useState<number>(45);
+  const [customSleepMinutes, setCustomSleepMinutes] = useState<string>("45");
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(45 * 60);
+  const [gentleFadeEnabled, setGentleFadeEnabled] = useState<boolean>(true);
+  const [fadeOutWindowSec, setFadeOutWindowSec] = useState<number>(30);
+  const [masterVolume, setMasterVolume] = useState<number>(0.85);
+  const [currentFadeGain, setCurrentFadeGain] = useState<number>(1);
+  const [isSleepOverlayOpen, setIsSleepOverlayOpen] = useState<boolean>(false);
+
+  const currentRepeatDoneRef = useRef<number>(0);
+  const pauseTimerRef = useRef<number | null>(null);
   const queueAudioRef = useRef<HTMLAudioElement | null>(null);
   const queueBlobUrlRef = useRef<string | null>(null);
   const sleepUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -164,7 +299,14 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   const webAudioGainRef = useRef<GainNode | null>(null);
   const webAudioSourceAttachedRef = useRef<boolean>(false);
 
-  // Safely revoke any active Blob URL on unmount or track switch (fixes memory leak!)
+  const clearPauseBetweenTimer = () => {
+    if (pauseTimerRef.current !== null) {
+      window.clearInterval(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+    setPauseCountdownSec(0);
+  };
+
   const revokeActiveAudio = () => {
     if (audioElRef.current) {
       audioElRef.current.pause();
@@ -175,13 +317,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       URL.revokeObjectURL(activeUrlRef.current);
       activeUrlRef.current = null;
     }
+    setPreviewCurrentSec(0);
+    setPreviewDurationSec(0);
   };
 
   const ensureQueueGainGraph = () => {
     const audioEl = queueAudioRef.current;
     if (!audioEl) return;
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!webAudioCtxRef.current && AudioCtx) {
         webAudioCtxRef.current = new AudioCtx();
       }
@@ -193,24 +337,26 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       if (!webAudioSourceAttachedRef.current) {
         const source = ctx.createMediaElementSource(audioEl);
         const gainNode = ctx.createGain();
-        gainNode.gain.setValueAtTime(1, ctx.currentTime);
+        gainNode.gain.setValueAtTime(masterVolume * currentFadeGain, ctx.currentTime);
         source.connect(gainNode);
         gainNode.connect(ctx.destination);
         webAudioGainRef.current = gainNode;
         webAudioSourceAttachedRef.current = true;
       }
     } catch {
-      // Fallback safely to HTMLAudioElement.volume fading if AudioContext blocked
+      // Fallback cleanly to element.volume
     }
   };
 
-  const applyQueueGainImmediate = (gainVal: number) => {
-    const clamped = Math.max(0, Math.min(1, gainVal));
-    setCurrentFadeGain(clamped);
+  const applyQueueGainImmediate = (fadeVal: number, volVal = masterVolume) => {
+    const clampedFade = Math.max(0, Math.min(1, fadeVal));
+    const clampedVol = Math.max(0, Math.min(1, volVal));
+    setCurrentFadeGain(clampedFade);
+    const combined = clampedFade * clampedVol;
     if (webAudioGainRef.current && webAudioCtxRef.current) {
       try {
         webAudioGainRef.current.gain.setTargetAtTime(
-          clamped,
+          combined,
           webAudioCtxRef.current.currentTime,
           0.08
         );
@@ -219,11 +365,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       }
     }
     if (queueAudioRef.current) {
-      queueAudioRef.current.volume = clamped;
+      queueAudioRef.current.volume = combined;
+    }
+    if (audioElRef.current) {
+      audioElRef.current.volume = clampedVol;
     }
   };
 
   const stopQueueAudio = () => {
+    clearPauseBetweenTimer();
     if (queueAudioRef.current) {
       queueAudioRef.current.pause();
     }
@@ -233,6 +383,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
   useEffect(() => {
     return () => {
+      clearPauseBetweenTimer();
       revokeActiveAudio();
       if (queueBlobUrlRef.current) {
         URL.revokeObjectURL(queueBlobUrlRef.current);
@@ -243,7 +394,6 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     };
   }, []);
 
-  // Load persisted external sleep uploads from IndexedDB on mount
   useEffect(() => {
     let cancelled = false;
     loadSleepUploadMetaList().then((list) => {
@@ -256,16 +406,42 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     };
   }, []);
 
-  // Persist sleep queue IDs in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAVORITE_IDS_STORAGE_KEY, JSON.stringify(favoriteIds));
+    } catch {
+      // ignore
+    }
+  }, [favoriteIds]);
+
   useEffect(() => {
     try {
       localStorage.setItem(SLEEP_QUEUE_STORAGE_KEY, JSON.stringify(queueIds));
     } catch {
-      // ignore storage quota
+      // ignore
     }
   }, [queueIds]);
 
-  // Keep queueIds pruned if records or external tracks get deleted
+  useEffect(() => {
+    try {
+      localStorage.setItem(SLEEP_REPEATS_STORAGE_KEY, JSON.stringify(queueRepeats));
+    } catch {
+      // ignore
+    }
+  }, [queueRepeats]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SLEEP_PAUSE_SEC_STORAGE_KEY, String(pauseBetweenTracksSec));
+    } catch {
+      // ignore
+    }
+  }, [pauseBetweenTracksSec]);
+
+  useEffect(() => {
+    applyQueueGainImmediate(currentFadeGain, masterVolume);
+  }, [masterVolume]);
+
   useEffect(() => {
     if (!externalTracksLoaded) return;
     const existing = new Set([
@@ -285,9 +461,20 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     return new Set(sortedRecent.map((r) => r.id));
   }, [records]);
 
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return records.filter((rec) => {
+      if (categoryFilter === "favorites" && !favoriteSet.has(rec.id)) return false;
+      if (categoryFilter === "calm" && !CALM_PRESET_IDS.has(rec.acousticPreset)) return false;
+      if (
+        categoryFilter === "stories" &&
+        !STORY_PRESET_IDS.has(rec.acousticPreset) &&
+        rec.segmentCount < 3
+      ) {
+        return false;
+      }
       if (langFilter !== "all" && !rec.languages.includes(langFilter)) return false;
       if (!q) return true;
       return (
@@ -297,7 +484,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
         rec.charactersSummary.some((c) => c.toLowerCase().includes(q))
       );
     });
-  }, [records, searchQuery, langFilter]);
+  }, [records, categoryFilter, favoriteSet, searchQuery, langFilter]);
 
   const handleTogglePlay = async (record: HistoryRecordMeta) => {
     if (playingId === record.id) {
@@ -320,7 +507,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       const url = URL.createObjectURL(blob);
       activeUrlRef.current = url;
       const audio = new Audio(url);
+      audio.volume = masterVolume;
       audioElRef.current = audio;
+      setPreviewDurationSec(record.durationSec || 0);
+      audio.ontimeupdate = () => {
+        setPreviewCurrentSec(audio.currentTime || 0);
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setPreviewDurationSec(audio.duration);
+        }
+      };
       audio.onended = () => {
         setPlayingId(null);
         revokeActiveAudio();
@@ -348,8 +543,10 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       durationSec: number;
       sourceType: "history" | "uploaded";
       byteSize?: number;
+      repeatSetting: TrackRepeatSetting;
     }[] = [];
     for (const id of queueIds) {
+      const repeatSetting = queueRepeats[id] ?? 1;
       const rec = recMap.get(id);
       if (rec) {
         list.push({
@@ -358,6 +555,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
           durationSec: rec.durationSec,
           sourceType: "history",
           byteSize: rec.byteSize,
+          repeatSetting,
         });
         continue;
       }
@@ -369,13 +567,18 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
           durationSec: ext.durationSec,
           sourceType: "uploaded",
           byteSize: ext.byteSize,
+          repeatSetting,
         });
       }
     }
     return list;
-  }, [records, externalSleepTracks, queueIds]);
+  }, [records, externalSleepTracks, queueIds, queueRepeats]);
 
   const activeQueueTrack = queuedTracks[queueIndex] || null;
+  const activePreviewRecord = useMemo(
+    () => (playingId ? records.find((r) => r.id === playingId) || null : null),
+    [playingId, records]
+  );
 
   const handleAddExternalSleepFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -383,7 +586,6 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
     setSleepUploadNotice(null);
     setIsUploadingSleepFiles(true);
-    setShowQueuePanel(true);
 
     const addedMetas: SleepExternalTrackMeta[] = [];
     const errors: string[] = [];
@@ -425,7 +627,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
         setSleepUploadNotice(errors[0]);
       } else if (addedMetas.length > 0) {
         setSleepUploadNotice(
-          `Đã thêm ${addedMetas.length} file âm thanh ngoài vào danh sách phát khi ngủ.`
+          `Đã xâu ${addedMetas.length} file âm thanh ngoài vào chuỗi ngọc.`
         );
       }
     } finally {
@@ -433,16 +635,23 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     }
   };
 
-  const playQueueAtIndex = async (idx: number) => {
+  const playQueueAtIndex = async (idx: number, resetRepeatCounter = true) => {
+    clearPauseBetweenTimer();
     if (queuedTracks.length === 0) return;
     const bounded = Math.max(0, Math.min(queuedTracks.length - 1, idx));
     const track = queuedTracks[bounded];
     if (!track) return;
 
+    if (resetRepeatCounter) {
+      currentRepeatDoneRef.current = 0;
+    }
+
     revokeActiveAudio();
     setPlayingId(null);
     setQueueIndex(bounded);
     setQueueLoading(true);
+    setQueueDurationSec(track.durationSec || 0);
+    setQueueCurrentSec(0);
     try {
       const blob =
         track.sourceType === "uploaded"
@@ -458,6 +667,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       const audioEl = queueAudioRef.current;
       audioEl.src = url;
       audioEl.currentTime = 0;
+      applyQueueGainImmediate(currentFadeGain, masterVolume);
       await audioEl.play();
       setQueueIsPlaying(true);
     } catch (err) {
@@ -470,6 +680,10 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
 
   const toggleQueuePlayPause = async () => {
     if (queuedTracks.length === 0) return;
+    if (pauseCountdownSec > 0) {
+      clearPauseBetweenTimer();
+      return;
+    }
     const el = queueAudioRef.current;
     if (!el) return;
     if (queueIsPlaying) {
@@ -486,23 +700,59 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     await playQueueAtIndex(queueIndex < queuedTracks.length ? queueIndex : 0);
   };
 
+  const scheduleNextWithPause = (nextIdx: number) => {
+    clearPauseBetweenTimer();
+    if (pauseBetweenTracksSec <= 0) {
+      void playQueueAtIndex(nextIdx, true);
+      return;
+    }
+    setQueueIsPlaying(false);
+    setPauseCountdownSec(pauseBetweenTracksSec);
+    let left = pauseBetweenTracksSec;
+    pauseTimerRef.current = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearPauseBetweenTimer();
+        void playQueueAtIndex(nextIdx, true);
+      } else {
+        setPauseCountdownSec(left);
+      }
+    }, 1000);
+  };
+
   const handleQueueEnded = () => {
     if (queuedTracks.length === 0) {
       setQueueIsPlaying(false);
       return;
     }
+    const currentTrack = queuedTracks[queueIndex];
+    if (currentTrack) {
+      if (currentTrack.repeatSetting === "inf") {
+        void playQueueAtIndex(queueIndex, false);
+        return;
+      }
+      const nextCount = currentRepeatDoneRef.current + 1;
+      if (nextCount < currentTrack.repeatSetting) {
+        currentRepeatDoneRef.current = nextCount;
+        void playQueueAtIndex(queueIndex, false);
+        return;
+      }
+    }
+
     if (queueIndex + 1 < queuedTracks.length) {
-      void playQueueAtIndex(queueIndex + 1);
+      scheduleNextWithPause(queueIndex + 1);
     } else if (queueLoop) {
-      void playQueueAtIndex(0);
+      scheduleNextWithPause(0);
     } else {
+      currentRepeatDoneRef.current = 0;
       setQueueIsPlaying(false);
     }
   };
 
-  const addRecordToQueue = (recordId: string) => {
-    setQueueIds((prev) => (prev.includes(recordId) ? prev : [...prev, recordId]));
-    setShowQueuePanel(true);
+  const toggleRecordInQueue = (recordId: string) => {
+    setQueueIds((prev) =>
+      prev.includes(recordId) ? prev.filter((id) => id !== recordId) : [...prev, recordId]
+    );
   };
 
   const addAllFilteredToQueue = () => {
@@ -515,7 +765,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       }
       return merged;
     });
-    setShowQueuePanel(true);
+  };
+
+  const cycleTrackRepeat = (trackId: string) => {
+    const order: TrackRepeatSetting[] = [1, 2, 3, "inf"];
+    setQueueRepeats((prev) => {
+      const cur = prev[trackId] ?? 1;
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      return { ...prev, [trackId]: next };
+    });
   };
 
   const moveQueueItem = (idx: number, delta: -1 | 1) => {
@@ -543,14 +801,19 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     applyQueueGainImmediate(1);
   };
 
-  // Sleep countdown tick + smooth progressive fade-out over `fadeOutWindowSec`
+  // Sleep timer ticks down smoothly while sleep audio or sleep overlay is active
   useEffect(() => {
-    if (sleepMinutesPreset <= 0 || sleepRemainingSec <= 0) return;
+    const isSleepActive = queueIsPlaying || pauseCountdownSec > 0 || isSleepOverlayOpen;
+    if (sleepMinutesPreset <= 0 || sleepRemainingSec <= 0 || !isSleepActive) return;
+
     const timer = window.setInterval(() => {
       setSleepRemainingSec((prev) => {
         const next = Math.max(0, prev - 1);
-        const effFade = Math.max(5, Math.min(fadeOutWindowSec, sleepMinutesPreset * 60));
+        const effFade = gentleFadeEnabled
+          ? Math.max(5, Math.min(fadeOutWindowSec, sleepMinutesPreset * 60))
+          : 0;
         if (next <= 0) {
+          clearPauseBetweenTimer();
           if (queueAudioRef.current) {
             queueAudioRef.current.pause();
           }
@@ -559,7 +822,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
           window.setTimeout(() => applyQueueGainImmediate(1), 250);
           return 0;
         }
-        if (next <= effFade) {
+        if (effFade > 0 && next <= effFade) {
           applyQueueGainImmediate(next / effFade);
         } else {
           applyQueueGainImmediate(1);
@@ -568,17 +831,15 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [sleepMinutesPreset, fadeOutWindowSec, sleepRemainingSec > 0]);
-
-  const formatSleepCountdown = (totalSec: number) => {
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = Math.floor(totalSec % 60);
-    if (hrs > 0) {
-      return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-    }
-    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  };
+  }, [
+    sleepMinutesPreset,
+    fadeOutWindowSec,
+    gentleFadeEnabled,
+    queueIsPlaying,
+    pauseCountdownSec,
+    isSleepOverlayOpen,
+    sleepRemainingSec > 0,
+  ]);
 
   const handleDownload = async (record: HistoryRecordMeta) => {
     const quality: ExportQualityKey = rowQualityMap[record.id] || "mp3_320";
@@ -616,175 +877,317 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     triggerBlobDownload(blob, record.fileName, "srt");
   };
 
-  const startEditing = (record: HistoryRecordMeta) => {
-    setEditingId(record.id);
-    setDraftName(record.fileName);
+  const handleToggleFavorite = (recordId: string) => {
+    setFavoriteIds((prev) =>
+      prev.includes(recordId) ? prev.filter((id) => id !== recordId) : [...prev, recordId]
+    );
   };
 
-  const commitRename = (id: string) => {
-    const clean = draftName.trim();
-    if (clean) {
-      onRename(id, clean);
+  const handleEnterSleepMode = () => {
+    setIsSleepOverlayOpen(true);
+    if (queuedTracks.length > 0 && !queueIsPlaying && pauseCountdownSec === 0) {
+      void toggleQueuePlayPause();
     }
-    setEditingId(null);
   };
 
-  const toggleScriptEditor = (record: HistoryRecordMeta) => {
-    if (editingScriptId === record.id) {
-      setEditingScriptId(null);
+  // Unified Bottom Mirror-Water Player State (Preview OR Queue)
+  const isShowingPreviewInBar = Boolean(activePreviewRecord);
+  const barIsPlaying = isShowingPreviewInBar ? Boolean(playingId) : queueIsPlaying;
+  const barTitle = isShowingPreviewInBar
+    ? activePreviewRecord!.fileName
+    : activeQueueTrack?.fileName || (queuedTracks[0]?.fileName ?? "Chọn hoặc thêm bản thu vào Hàng đợi ngủ");
+  const barCurrentSec = isShowingPreviewInBar ? previewCurrentSec : queueCurrentSec;
+  const barDurationSec = isShowingPreviewInBar ? previewDurationSec : queueDurationSec;
+  const barProgressPct =
+    barDurationSec > 0 ? Math.min(100, Math.max(0, (barCurrentSec / barDurationSec) * 100)) : 0;
+
+  const handleSeekBar = (pct: number) => {
+    const ratio = Math.max(0, Math.min(1, pct));
+    if (isShowingPreviewInBar && audioElRef.current && previewDurationSec > 0) {
+      audioElRef.current.currentTime = ratio * previewDurationSec;
+      setPreviewCurrentSec(audioElRef.current.currentTime);
+    } else if (queueAudioRef.current && queueDurationSec > 0) {
+      queueAudioRef.current.currentTime = ratio * queueDurationSec;
+      setQueueCurrentSec(queueAudioRef.current.currentTime);
+    }
+  };
+
+  const handleBarTogglePlay = () => {
+    if (isShowingPreviewInBar && activePreviewRecord) {
+      void handleTogglePlay(activePreviewRecord);
       return;
     }
-    setEditingScriptId(record.id);
-    setDraftScript(getEditableScriptFromHistory(record));
+    void toggleQueuePlayPause();
   };
 
-  const commitScriptEdit = async (id: string) => {
-    const cleaned = draftScript.trim();
-    if (!cleaned) return;
-    setSavingScriptId(id);
-    try {
-      await onUpdateScript(id, draftScript);
-      setEditingScriptId(null);
-    } finally {
-      setSavingScriptId(null);
-    }
+  const pauseOptions = [0, 3, 5, 10];
+  const cyclePauseBetween = () => {
+    const idx = pauseOptions.indexOf(pauseBetweenTracksSec);
+    setPauseBetweenTracksSec(pauseOptions[(idx + 1) % pauseOptions.length]);
   };
 
-  const handleOpenInMainEditor = async (record: HistoryRecordMeta) => {
-    const finalScript =
-      editingScriptId === record.id ? draftScript : getEditableScriptFromHistory(record);
-    if (editingScriptId === record.id && draftScript.trim()) {
-      await onUpdateScript(record.id, draftScript);
-    }
-    setEditingScriptId(null);
-    onLoadScriptToEditor(record, finalScript);
-  };
-
-  const formatDate = (iso: string) => {
-    try {
-      return new Intl.DateTimeFormat("vi-VN", {
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(new Date(iso));
-    } catch {
-      return iso;
-    }
-  };
+  const currentTrackRepeatLabel = activeQueueTrack
+    ? activeQueueTrack.repeatSetting === "inf"
+      ? "Lặp vô hạn ∞"
+      : activeQueueTrack.repeatSetting > 1
+      ? `Lặp ${currentRepeatDoneRef.current + 1}/${activeQueueTrack.repeatSetting}`
+      : ""
+    : "";
 
   return (
-    <section className="relative siren-bronze-panel rounded-2xl p-5 sm:p-6 space-y-5">
-      <BronzeFiligreeCorners />
+    <div className="relative space-y-6 pb-8">
+      {/* Persistent hidden audio element wired to Web Audio GainNode for progressive Sleep Fade-Out */}
+      <audio
+        ref={queueAudioRef}
+        onEnded={handleQueueEnded}
+        onTimeUpdate={() => {
+          const el = queueAudioRef.current;
+          if (!el) return;
+          setQueueCurrentSec(el.currentTime || 0);
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            setQueueDurationSec(el.duration);
+          }
+        }}
+        onPause={() => setQueueIsPlaying(false)}
+        onPlay={() => setQueueIsPlaying(true)}
+        className="hidden"
+      />
 
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#C89246]/30">
-        <div>
-          <h2 className="font-crest text-base sm:text-lg font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
-            <History className="w-5 h-5 text-cyan-300" />
-            Thư Viện Lịch Sử Chuyển Đổi ({records.length})
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Lưu trữ nhị phân tối ưu dung lượng ngay trên trình duyệt — nghe lại, đổi tên, chỉnh sửa kịch bản của {MAX_EDITABLE_RECENT_SCRIPTS} lần gần nhất và tải MP3 / WAV / SRT bất cứ lúc nào (0 Token).
-          </p>
+      <input
+        ref={sleepUploadInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.webm,.opus"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void handleAddExternalSleepFiles(e.target.files);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* TOP FILTER CAPSULE WITH GOLD FILIGREE WINGS & STUDIO UTILITIES */}
+      <div className="flex flex-col lg:flex-row items-center justify-between gap-3">
+        <div className="hidden lg:block w-48" />
+
+        {/* Centered Frosted-Crystal Segmented Filter Capsule */}
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden="true"
+            className="hidden xl:block w-16 h-[1px] bg-gradient-to-r from-transparent via-[#e6cf9b]/60 to-[#e6cf9b]/85"
+          />
+          <div
+            className="inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-xl border border-[#c7f2ff]/40"
+            style={{
+              background:
+                "linear-gradient(110deg, rgba(46,110,144,0.28) 0%, rgba(18,58,84,0.34) 100%)",
+              boxShadow:
+                "0 10px 30px rgba(2,12,24,0.45), inset 0 1px 0 rgba(235,250,255,0.55)",
+            }}
+          >
+            {(
+              [
+                { id: "all", label: "All Recordings" },
+                { id: "calm", label: "Calm & ASMR" },
+                { id: "stories", label: "Stories" },
+                { id: "favorites", label: "Favorites" },
+              ] as const
+            ).map((tab) => {
+              const active = categoryFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.id)}
+                  className={`px-4 py-1.5 rounded-full text-xs font-medium tracking-wide whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    active
+                      ? "bg-gradient-to-r from-[#fff1ca]/22 via-[#4ca8d2]/32 to-[#195377]/65 text-[#fff6de] border border-[#f5dfa8]/75 shadow-[0_0_16px_rgba(245,223,168,0.28),inset_0_1px_1px_rgba(255,255,255,0.45)]"
+                      : "text-[#d4eef9] hover:text-white border border-transparent hover:bg-white/10"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <span
+            aria-hidden="true"
+            className="hidden xl:block w-16 h-[1px] bg-gradient-to-l from-transparent via-[#e6cf9b]/60 to-[#e6cf9b]/85"
+          />
         </div>
 
-        {/* Search + Language Filter + Queue Toggle */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Right Compact Crystal Search + Language + Audio Upload */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-[#bfe3f2] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm tên tệp hoặc câu thoại..."
-              className="pl-8 pr-3 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 w-52"
+              placeholder="Tìm bản thu..."
+              className="pl-8 pr-3 py-1.5 rounded-full bg-[#0b2f48]/45 backdrop-blur-md border border-[#bae6fd]/35 text-xs text-white placeholder:text-[#9ec7dc] focus:outline-none focus:border-[#f5dfa8]/75 w-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
             />
           </div>
 
-          <div className="inline-flex rounded-lg bg-[#05101A] border border-slate-700/80 p-0.5">
+          <div className="inline-flex rounded-full bg-[#0b2f48]/45 backdrop-blur-md border border-[#bae6fd]/30 p-0.5">
             {(["all", "vi", "en", "zh"] as const).map((code) => (
               <button
                 key={code}
                 type="button"
                 onClick={() => setLangFilter(code)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                className={`px-2 py-1 rounded-full text-[10.5px] font-mono font-semibold cursor-pointer whitespace-nowrap ${
                   langFilter === code
-                    ? "bg-cyan-500/25 text-cyan-200"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-white/20 text-[#fff6de]"
+                    : "text-[#bfe3f2] hover:text-white"
                 }`}
               >
-                {code === "all" ? "Tất cả" : LANGUAGE_META[code].codeLabel}
+                {code === "all" ? "ALL" : LANGUAGE_META[code].codeLabel}
               </button>
             ))}
           </div>
 
           <button
             type="button"
-            onClick={() => setShowQueuePanel((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-              showQueuePanel || queueIds.length > 0
-                ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
-                : "bg-[#091D2C] border-cyan-500/35 text-cyan-200"
-            }`}
-          >
-            <Moon className="w-3.5 h-3.5 text-amber-300" />
-            Hàng đợi ngủ ({queuedTracks.length})
-          </button>
-
-          <input
-            ref={sleepUploadInputRef}
-            type="file"
-            multiple
-            accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.webm,.opus"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) {
-                void handleAddExternalSleepFiles(e.target.files);
-              }
-              e.target.value = "";
-            }}
-          />
-          <button
-            type="button"
             disabled={isUploadingSleepFiles}
             onClick={() => sleepUploadInputRef.current?.click()}
-            title="Chọn một hoặc nhiều file âm thanh từ máy (.MP3, .WAV, .M4A...) để thêm vào danh sách phát khi ngủ"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#082233] hover:bg-[#0D324A] border border-cyan-400/45 text-xs font-semibold text-cyan-100 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            title="Nạp file âm thanh từ máy (.MP3, .WAV, .M4A...) vào Chuỗi Ngọc Ngủ"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0f3d5d]/55 hover:bg-[#17527a]/75 backdrop-blur-md border border-[#a5f3fc]/45 text-xs font-medium text-[#e6f9ff] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
           >
             {isUploadingSleepFiles ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#67e8f9]" />
             ) : (
-              <Upload className="w-3.5 h-3.5 text-cyan-300" />
+              <Upload className="w-3.5 h-3.5 text-[#67e8f9]" />
             )}
-            Nạp audio vào ngủ
+            Nạp audio
           </button>
 
           {filteredRecords.length > 0 && (
             <button
               type="button"
               onClick={addAllFilteredToQueue}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#081926] hover:bg-[#0D2537] border border-slate-700 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#0f3d5d]/55 hover:bg-[#17527a]/75 backdrop-blur-md border border-[#e6cf9b]/45 text-xs font-medium text-[#fff4d6] whitespace-nowrap shrink-0 cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
             >
-              <Plus className="w-3.5 h-3.5 text-cyan-300" />
+              <Plus className="w-3.5 h-3.5 text-[#f5dfa8]" />
               Xếp tất cả
             </button>
           )}
         </div>
       </div>
 
-      {/* Persistent hidden audio element wired to Web Audio GainNode for smooth Sleep Fade-Out */}
-      <audio
-        ref={queueAudioRef}
-        onEnded={handleQueueEnded}
-        onPause={() => setQueueIsPlaying(false)}
-        onPlay={() => setQueueIsPlaying(true)}
-        className="hidden"
-      />
+      {fallbackNotice && (
+        <div className="rounded-xl bg-amber-950/70 border border-amber-400/45 px-4 py-2 text-xs text-amber-100 flex items-center justify-between gap-2">
+          <span>{fallbackNotice}</span>
+          <button type="button" onClick={() => setFallbackNotice(null)} className="cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-      {/* #10 SEQUENTIAL PLAYLIST QUEUE + SLEEP TIMER (FADE-OUT) PANEL */}
-      {showQueuePanel && (
-        <div
+      {/* MAIN ARCHIVE & SLUMBER TIDE SPLIT STAGE */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-7 items-start">
+        {/* LEFT (~66%): THE PEARL ARCHIVE (Staggered Crystal Scrolls) */}
+        <section className="xl:col-span-8 space-y-5">
+          {/* Ornate Heading with Baroque Gold Swirl Flourish */}
+          <div className="space-y-1 pl-1">
+            <div className="flex items-center gap-3 flex-wrap">
+              <h2 className="font-display text-2xl sm:text-[31px] font-semibold tracking-[0.06em] text-[#f8f0dc] drop-shadow-[0_2px_12px_rgba(4,20,34,0.85)] uppercase">
+                THE PEARL ARCHIVE
+              </h2>
+              <svg
+                aria-hidden="true"
+                className="w-28 h-6 text-[#ebd49c]/90 drop-shadow-[0_0_8px_rgba(235,212,156,0.4)]"
+                viewBox="0 0 120 24"
+                fill="none"
+              >
+                <path
+                  d="M2 12H52C62 12 68 3 77 3C83 3 86 8 81 12C77 15 72 11 76 8M84 12H114"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
+                <circle cx="116" cy="12" r="1.7" fill="#fff7e2" />
+              </svg>
+              <span className="font-mono text-xs text-[#bfe4f6]/85 tabular-nums">
+                ({filteredRecords.length} cuộn)
+              </span>
+            </div>
+            <p className="text-xs sm:text-[13px] text-[#d4edf9]/85 drop-shadow-[0_1px_4px_rgba(2,12,24,0.8)]">
+              Luminous voice memories harvested from the abyssal tides
+            </p>
+          </div>
+
+          {filteredRecords.length === 0 ? (
+            <div
+              className="rounded-2xl py-16 px-6 text-center space-y-3 relative overflow-hidden backdrop-blur-xl border border-[#c7f2ff]/40"
+              style={{
+                background:
+                  "linear-gradient(135deg, rgba(48,112,146,0.22) 0%, rgba(16,52,78,0.34) 100%)",
+                boxShadow:
+                  "0 18px 46px rgba(2,12,24,0.52), inset 0 1.5px 0 rgba(235,250,255,0.65)",
+              }}
+            >
+              <GoldDossierCorners />
+              <History className="w-10 h-10 text-[#a5f3fc]/70 mx-auto" />
+              <p className="font-display text-2xl text-[#fff6e0]">
+                {records.length === 0
+                  ? "Thư Viện Cuộn Hải Đồ Đang Trống"
+                  : "Không tìm thấy cuộn bản thu phù hợp"}
+              </p>
+              <p className="text-xs text-[#cfe9f6] max-w-md mx-auto leading-relaxed">
+                Sau khi tạo giọng nói ở tab <strong className="text-[#f5dfa8]">Kịch Bản</strong>, hãy bấm nút{" "}
+                <strong className="text-[#67e8f9]">Lưu</strong> ở thanh phát phía dưới để lưu bản thu vào Kho Ngọc Trai.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-7 gap-y-7 items-start pl-2">
+              {filteredRecords.map((record, idx) => {
+                const isPlaying = playingId === record.id;
+                const progressRatio =
+                  isPlaying && previewDurationSec > 0
+                    ? Math.min(1, previewCurrentSec / previewDurationSec)
+                    : 0;
+                return (
+                  <ArchiveScrollCard
+                    key={record.id}
+                    record={record}
+                    staggerOffset={idx % 2 === 1}
+                    isPlaying={isPlaying}
+                    isLoadingPlay={loadingPlayId === record.id}
+                    isExporting={exportingId === record.id}
+                    isQueued={queueIds.includes(record.id)}
+                    isFavorite={favoriteSet.has(record.id)}
+                    canEditScript={recentEditableIds.has(record.id)}
+                    quality={rowQualityMap[record.id] || "mp3_320"}
+                    playProgressRatio={progressRatio}
+                    onChangeQuality={(q) =>
+                      setRowQualityMap((prev) => ({ ...prev, [record.id]: q }))
+                    }
+                    onTogglePlay={() => void handleTogglePlay(record)}
+                    onDownload={() => void handleDownload(record)}
+                    onDownloadSrt={() => handleDownloadSrt(record)}
+                    onToggleQueue={() => toggleRecordInQueue(record.id)}
+                    onToggleFavorite={() => handleToggleFavorite(record.id)}
+                    onRename={(newName) => onRename(record.id, newName)}
+                    onUpdateScript={(txt) => onUpdateScript(record.id, txt)}
+                    onLoadScriptToEditor={(txt) => onLoadScriptToEditor(record, txt)}
+                    onDelete={() => {
+                      if (playingId === record.id) {
+                        revokeActiveAudio();
+                        setPlayingId(null);
+                      }
+                      onDelete(record.id);
+                    }}
+                    initialScriptText={getEditableScriptFromHistory(record)}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT (~34%): CRYSTAL SLUMBER TIDE QUEUE & MOON-PHASE SLEEP DIAL */}
+        <aside
           onDragOver={(e) => {
             e.preventDefault();
             setIsDraggingSleepFiles(true);
@@ -797,82 +1200,271 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
               void handleAddExternalSleepFiles(e.dataTransfer.files);
             }
           }}
-          className={`relative z-10 rounded-xl bg-[#05121E]/95 border p-4 space-y-4 transition-all ${
-            isDraggingSleepFiles ? "border-emerald-400 ring-2 ring-emerald-400/50" : "border-cyan-400/40"
+          className={`xl:col-span-4 relative rounded-2xl p-5 sm:p-6 flex flex-col items-center overflow-hidden backdrop-blur-xl border transition-all ${
+            isDraggingSleepFiles
+              ? "ring-2 ring-[#67e8f9]/80 border-[#a5f3fc]"
+              : "border-[#ebd49c]/55"
           }`}
+          style={{
+            background:
+              "linear-gradient(168deg, rgba(32,88,122,0.34) 0%, rgba(14,48,74,0.44) 52%, rgba(8,28,46,0.58) 100%)",
+            boxShadow:
+              "0 24px 64px rgba(2,10,20,0.62), 0 0 36px rgba(103,232,249,0.14), inset 0 1.5px 0 rgba(255,246,220,0.55), inset 0 -1.5px 0 rgba(165,243,252,0.38)",
+          }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cyan-500/20">
-            <div>
-              <h3 className="text-sm font-bold text-cyan-100 flex items-center gap-2">
-                <ListMusic className="w-4 h-4 text-emerald-300" />
-                Hàng Đợi Phát Nối Tiếp &amp; Hẹn Giờ Ngủ Fade-Out ({queuedTracks.length} bài)
+          {/* Subtle Crystal Caustic Refraction Layer */}
+          <img
+            src={SIREN_ASSETS.crystalGlassCausticSheen}
+            alt=""
+            referrerPolicy="no-referrer"
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover opacity-[0.09]"
+            style={{ mixBlendMode: "screen" }}
+          />
+          {/* Inner Delicate Gold Frame Hairline */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-2 rounded-xl border border-[#e6cf9b]/25 z-0"
+          />
+          <GoldDossierCorners />
+
+          {/* Ornate Header with Gold Wings */}
+          <div className="relative z-10 text-center space-y-1 pb-2 w-full">
+            <div className="flex items-center justify-center gap-2.5">
+              <span className="h-[1px] w-7 bg-gradient-to-r from-transparent to-[#ebd49c]/75" />
+              <h3 className="font-display text-lg sm:text-[21px] font-semibold tracking-[0.08em] text-[#fff6df] uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.65)]">
+                SLUMBER TIDE QUEUE
               </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Phát nối tiếp cả bản thu phòng thu lẫn file âm thanh bạn tự gửi (.MP3, .WAV, .M4A...), có lặp danh sách và nhỏ dần âm lượng khi ngủ.
-              </p>
+              <span className="h-[1px] w-7 bg-gradient-to-l from-transparent to-[#ebd49c]/75" />
             </div>
+            <p className="text-[11px] text-[#cceaf8]/85">
+              Connected dream loops along the silver thread
+            </p>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+          {/* Interactive Moon-Phase Sleep Dial */}
+          <div className="relative z-10 py-1 w-full flex justify-center">
+            <MoonPhaseSleepDial
+              sleepMinutesPreset={sleepMinutesPreset}
+              sleepRemainingSec={sleepRemainingSec}
+              fadeOutWindowSec={fadeOutWindowSec}
+              gentleFadeEnabled={gentleFadeEnabled}
+              queueLoop={queueLoop}
+              customMinutes={customSleepMinutes}
+              onSelectMinutes={activateSleepTimer}
+              onChangeCustomMinutes={setCustomSleepMinutes}
+              onToggleGentleFade={() => setGentleFadeEnabled((v) => !v)}
+              onChangeFadeWindowSec={setFadeOutWindowSec}
+              onToggleQueueLoop={() => setQueueLoop((v) => !v)}
+            />
+          </div>
+
+          {sleepUploadNotice && (
+            <div className="relative z-10 w-full mt-2 rounded-xl bg-[#0b314b]/80 border border-[#a5f3fc]/45 px-3 py-1.5 text-[11px] text-[#e0f9ff] flex items-center justify-between gap-2">
+              <span className="truncate">{sleepUploadNotice}</span>
               <button
                 type="button"
-                disabled={isUploadingSleepFiles}
-                onClick={() => sleepUploadInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                onClick={() => setSleepUploadNotice(null)}
+                className="text-[#bfe3f2] hover:text-white cursor-pointer"
               >
-                <FileAudio className="w-3.5 h-3.5 text-cyan-300" />
-                + Thêm file âm thanh ngoài
+                <X className="w-3 h-3" />
               </button>
+            </div>
+          )}
 
-              <button
-                type="button"
-                disabled={queuedTracks.length === 0 || queueLoading}
-                onClick={() => void playQueueAtIndex(Math.max(0, queueIndex - 1))}
-                className="p-2 rounded-lg bg-[#081C2B] border border-slate-700 text-slate-200 hover:border-cyan-400/50 cursor-pointer disabled:opacity-40"
-                title="Bài trước"
+          {/* Continuous Silver Moonlight Thread & Pearl Bead Tracklist */}
+          <div className="relative z-10 w-full mt-3 pt-1">
+            {queuedTracks.length > 0 && (
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 44 360"
+                preserveAspectRatio="none"
+                className="pointer-events-none absolute left-1 -top-6 bottom-[-16px] w-11 h-[calc(100%+40px)] z-0"
               >
-                <SkipBack className="w-3.5 h-3.5" />
-              </button>
+                <defs>
+                  <linearGradient id="silverThreadCrystal" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#fff7e2" stopOpacity="0.95" />
+                    <stop offset="50%" stopColor="#cffafe" stopOpacity="0.95" />
+                    <stop offset="100%" stopColor="#ebd49c" stopOpacity="0.85" />
+                  </linearGradient>
+                </defs>
+                {/* Emerges gracefully from the crescent dial horn down through each pearl orb to bottom button */}
+                <path
+                  d="M 38 0 C 12 18, 22 44, 22 76 C 22 135, 22 215, 22 288 C 22 325, 28 345, 42 358"
+                  fill="none"
+                  stroke="url(#silverThreadCrystal)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            )}
 
-              <button
-                type="button"
-                disabled={queuedTracks.length === 0 || queueLoading}
-                onClick={toggleQueuePlayPause}
-                className="siren-cta-glow inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#03131A] cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-              >
-                {queueLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : queueIsPlaying ? (
-                  <Pause className="w-3.5 h-3.5 fill-current" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                )}
-                {queueIsPlaying ? "Tạm dừng" : "Phát hàng đợi"}
-              </button>
+            {queuedTracks.length === 0 ? (
+              <div className="rounded-xl bg-[#0b2f48]/45 backdrop-blur-md border border-dashed border-[#bae6fd]/40 p-4 text-center space-y-2.5">
+                <p className="text-xs text-[#d4edf9]">
+                  Bấm <span className="text-[#fff6dc] font-semibold">☾ Sleep Queue</span> ở cuộn bản thu bên trái, hoặc thả file MP3/WAV vào đây.
+                </p>
+                <button
+                  type="button"
+                  disabled={isUploadingSleepFiles}
+                  onClick={() => sleepUploadInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-[#a5f3fc]/50 text-xs font-medium text-white cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Chọn file âm thanh
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
+                {queuedTracks.map((track, idx) => {
+                  const isCurrent = idx === queueIndex;
+                  const repeatLabel =
+                    track.repeatSetting === "inf" ? "∞" : `×${track.repeatSetting}`;
+                  const indexStr = String(idx + 1).padStart(2, "0");
 
-              <button
-                type="button"
-                disabled={queuedTracks.length === 0 || queueLoading}
-                onClick={() => void playQueueAtIndex((queueIndex + 1) % Math.max(1, queuedTracks.length))}
-                className="p-2 rounded-lg bg-[#081C2B] border border-slate-700 text-slate-200 hover:border-cyan-400/50 cursor-pointer disabled:opacity-40"
-                title="Bài tiếp theo"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-              </button>
+                  return (
+                    <React.Fragment key={track.id}>
+                      <div className="relative z-10 flex items-center group">
+                        {/* Luminous 3D Pearl Sphere Sitting Directly on the Silver Thread */}
+                        <button
+                          type="button"
+                          onClick={() => void playQueueAtIndex(idx)}
+                          title={`Phát ${track.fileName}`}
+                          className={`relative z-20 w-11 h-11 rounded-full shrink-0 overflow-hidden transition-transform cursor-pointer ${
+                            isCurrent
+                              ? "scale-105 ring-2 ring-[#fff6de] shadow-[0_0_24px_rgba(186,246,255,0.8)]"
+                              : "hover:scale-105 ring-1 ring-white/40 shadow-[0_0_16px_rgba(224,247,255,0.45)]"
+                          }`}
+                        >
+                          <img
+                            src={SIREN_ASSETS.slumberPearlBead}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover scale-125"
+                          />
+                        </button>
 
-              <button
-                type="button"
-                onClick={() => setQueueLoop((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
-                  queueLoop
-                    ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100"
-                    : "bg-[#081C2B] border-slate-700 text-slate-400"
-                }`}
-              >
-                <Repeat className="w-3.5 h-3.5" />
-                Lặp danh sách
-              </button>
+                        {/* Frosted Crystal Track Pill Overlapping Behind Pearl Edge */}
+                        <div
+                          className={`flex-1 min-w-0 -ml-4 pl-6 pr-3 py-2 rounded-xl border backdrop-blur-md flex items-center justify-between gap-2 transition-all ${
+                            isCurrent
+                              ? "border-[#f5dfa8]/75 text-[#fff8e4]"
+                              : "border-[#bae6fd]/35 hover:border-[#f5dfa8]/55 text-[#eef9ff]"
+                          }`}
+                          style={{
+                            background: isCurrent
+                              ? "linear-gradient(110deg, rgba(64,132,168,0.42) 0%, rgba(22,68,98,0.52) 100%)"
+                              : "linear-gradient(110deg, rgba(38,98,132,0.34) 0%, rgba(16,52,78,0.44) 100%)",
+                            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.28)",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void playQueueAtIndex(idx)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <div className="text-xs font-medium truncate">
+                              <span className="font-mono text-[#cffafe] mr-1">{indexStr} ·</span>
+                              {track.fileName}
+                            </div>
+                            <div className="flex items-center gap-2 text-[10.5px] text-[#bfe3f2]/85 font-mono tabular-nums mt-0.5">
+                              <span>
+                                {track.durationSec > 0 ? formatTimecode(track.durationSec) : "--:--"}
+                              </span>
+                              {track.sourceType === "uploaded" && (
+                                <span className="text-[#a5f3fc]">· File ngoài</span>
+                              )}
+                            </div>
+                          </button>
 
-              {queuedTracks.length > 0 && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {/* Oval Crystal Repeat Selector (×1 / ×2 / ×3 / ∞) */}
+                            <button
+                              type="button"
+                              onClick={() => cycleTrackRepeat(track.id)}
+                              title="Đổi số lần lặp cho bài này (×1, ×2, ×3, ∞)"
+                              className={`px-2.5 py-0.5 rounded-full border font-mono text-[11px] font-semibold tabular-nums transition-all cursor-pointer ${
+                                track.repeatSetting !== 1
+                                  ? "bg-[#fff1ca]/22 border-[#f5dfa8]/75 text-[#fff6de] shadow-[0_0_10px_rgba(245,223,168,0.3)]"
+                                  : "bg-white/10 border-[#bae6fd]/35 text-[#dff4ff] hover:border-[#f5dfa8]/60"
+                              }`}
+                            >
+                              {repeatLabel}
+                            </button>
+
+                            <div className="flex items-center opacity-50 group-hover:opacity-100 transition-opacity">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveQueueItem(idx, -1)}
+                                className="p-0.5 text-[#bfe3f2] hover:text-white disabled:opacity-25 cursor-pointer"
+                                title="Đưa lên"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === queuedTracks.length - 1}
+                                onClick={() => moveQueueItem(idx, 1)}
+                                className="p-0.5 text-[#bfe3f2] hover:text-white disabled:opacity-25 cursor-pointer"
+                                title="Đưa xuống"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isCurrent && queueIsPlaying) stopQueueAudio();
+                                  setQueueIds((prev) => prev.filter((id) => id !== track.id));
+                                  if (track.sourceType === "uploaded") {
+                                    setExternalSleepTracks((prev) =>
+                                      prev.filter((t) => t.id !== track.id)
+                                    );
+                                    void deleteSleepUploadTrack(track.id);
+                                  }
+                                }}
+                                className="p-0.5 text-[#bfe3f2] hover:text-rose-300 cursor-pointer"
+                                title="Gỡ khỏi chuỗi ngọc"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Inter-Track Silent Pause Divider */}
+                      {idx < queuedTracks.length - 1 && (
+                        <div className="relative z-10 pl-14 py-0.5 flex items-center justify-center gap-2">
+                          <span className="h-[1px] flex-1 bg-gradient-to-r from-transparent via-[#bae6fd]/35 to-transparent" />
+                          <button
+                            type="button"
+                            onClick={cyclePauseBetween}
+                            title="Bấm để đổi khoảng lặng giữa các bài (0s, 3s, 5s, 10s)"
+                            className="font-mono text-[10px] text-[#cceaf8]/90 hover:text-[#fff6dc] whitespace-nowrap cursor-pointer tabular-nums"
+                          >
+                            ~ {pauseBetweenTracksSec}s Pause Between ~
+                          </button>
+                          <span className="h-[1px] flex-1 bg-gradient-to-r from-transparent via-[#bae6fd]/35 to-transparent" />
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Quick Queue Toolbar */}
+            {queuedTracks.length > 0 && (
+              <div className="mt-3 flex items-center justify-between gap-2 text-[11px] pl-2">
+                <button
+                  type="button"
+                  onClick={() => sleepUploadInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-[#a5f3fc] hover:text-white cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Thêm audio ngoài
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -882,494 +1474,198 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                     void clearAllSleepUploadTracks();
                     setQueueIndex(0);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1A1219] border border-rose-400/35 text-xs font-semibold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
+                  className="text-rose-200/85 hover:text-rose-100 cursor-pointer"
                 >
-                  Xóa hết
+                  Xóa chuỗi ({queuedTracks.length})
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
-          {sleepUploadNotice && (
-            <div className="rounded-lg bg-[#071D29] border border-cyan-500/35 px-3 py-2 text-xs text-cyan-100 flex items-center justify-between gap-2">
-              <span>{sleepUploadNotice}</span>
+          {/* Crescent Moon & Stars Crest + ENTER SLEEP MODE Champagne-Crystal Pill */}
+          <div className="relative z-10 w-full mt-5 pt-2 flex flex-col items-center">
+            <div className="flex items-center gap-1 text-[#fff7e2] -mb-3 z-20 drop-shadow-[0_0_14px_rgba(255,247,226,0.8)]">
+              <Moon className="w-6 h-6 fill-[#fff7e2] text-[#fff7e2]" />
+              <Sparkles className="w-3.5 h-3.5 text-[#fff7e2]" />
+            </div>
+            <div className="w-full flex items-center gap-2">
+              <span className="hidden sm:block h-[1px] w-6 bg-gradient-to-r from-transparent to-[#ebd49c]" />
               <button
                 type="button"
-                onClick={() => setSleepUploadNotice(null)}
-                className="text-slate-400 hover:text-slate-200 cursor-pointer"
-                aria-label="Đóng thông báo"
+                onClick={handleEnterSleepMode}
+                className="flex-1 py-3 px-6 rounded-full font-display text-sm sm:text-[15px] font-bold tracking-[0.14em] uppercase text-[#112434] border border-[#fff7e0] shadow-[0_0_32px_rgba(235,212,156,0.52),inset_0_2px_4px_rgba(255,255,255,0.95)] hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap"
+                style={{
+                  background:
+                    "linear-gradient(135deg, #fff6df 0%, #ecd69f 48%, #d6b674 100%)",
+                }}
               >
-                <X className="w-3.5 h-3.5" />
+                ENTER SLEEP MODE
+              </button>
+              <span className="hidden sm:block h-[1px] w-6 bg-gradient-to-l from-transparent to-[#ebd49c]" />
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      {/* BOTTOM MIRROR-WATERLINE CRYSTAL SLEEP PLAYER RIBBON */}
+      <div className="relative pt-4">
+        <div className="relative max-w-3xl mx-auto">
+          {/* Wide Bioluminescent Gold-Aqua Sine Ribbon Cresting Along Waterline */}
+          <div className="relative z-0 -mb-6 px-1">
+            <MirrorPlayerWave isPlaying={barIsPlaying} />
+          </div>
+
+          <div
+            className="relative z-10 rounded-2xl backdrop-blur-xl border border-[#c7f2ff]/42 px-4 sm:px-7 pt-6 pb-3.5"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(28,82,114,0.34) 0%, rgba(12,42,66,0.48) 100%)",
+              boxShadow:
+                "0 20px 54px rgba(1,10,20,0.68), 0 0 28px rgba(103,232,249,0.16), inset 0 1.5px 0 rgba(235,250,255,0.62)",
+            }}
+          >
+            {/* Raised Centered Crystal Play/Pause Orb */}
+            <div className="absolute left-1/2 -top-7 -translate-x-1/2">
+              <button
+                type="button"
+                disabled={!isShowingPreviewInBar && queuedTracks.length === 0 && !queueLoading}
+                onClick={handleBarTogglePlay}
+                title={barIsPlaying ? "Tạm dừng" : "Phát"}
+                className="w-14 h-14 rounded-full border-2 border-[#fff4d4]/90 backdrop-blur-xl flex items-center justify-center text-[#fff8e6] shadow-[0_0_32px_rgba(165,243,252,0.58),inset_0_2px_6px_rgba(255,255,255,0.7)] hover:scale-105 transition-transform cursor-pointer disabled:opacity-45"
+                style={{
+                  background:
+                    "radial-gradient(circle at 35% 30%, rgba(255,248,224,0.42) 0%, rgba(56,142,180,0.46) 45%, rgba(10,38,60,0.88) 100%)",
+                }}
+              >
+                {queueLoading ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : barIsPlaying ? (
+                  <Pause className="w-5 h-5 fill-current" />
+                ) : (
+                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                )}
               </button>
             </div>
-          )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left: Queue Tracklist */}
-            <div className="lg:col-span-7 space-y-2 max-h-[240px] overflow-y-auto pr-1">
-              {queuedTracks.length === 0 ? (
-                <div className="p-5 rounded-lg bg-[#040D15] border border-dashed border-cyan-500/35 text-xs text-slate-400 text-center space-y-2.5">
-                  <p>
-                    Bấm <span className="text-cyan-300 font-semibold">+ Hàng đợi</span> ở bản thu bên dưới, hoặc kéo thả / chọn file âm thanh (.MP3, .WAV, .M4A...) từ máy vào đây.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={isUploadingSleepFiles}
-                    onClick={() => sleepUploadInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Chọn file âm thanh từ máy (nhiều file)
-                  </button>
-                </div>
-              ) : (
-                queuedTracks.map((track, idx) => {
-                  const isCurrent = idx === queueIndex;
-                  return (
-                    <div
-                      key={track.id}
-                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
-                        isCurrent
-                          ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-100"
-                          : "bg-[#040D15] border-slate-800 text-slate-200"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void playQueueAtIndex(idx)}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <span className="font-mono text-[11px] text-cyan-300 tabular-nums shrink-0">
-                          #{idx + 1}
-                        </span>
-                        <span className="font-semibold truncate">{track.fileName}</span>
-                        <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                          · {track.sourceType === "uploaded" ? "File gửi lên" : "Phòng thu"} ·{" "}
-                          <span className="font-mono">
-                            {track.durationSec > 0 ? formatTimecode(track.durationSec) : "--:--"}
-                          </span>
-                        </span>
-                      </button>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveQueueItem(idx, -1)}
-                          className="p-1 text-slate-400 hover:text-cyan-200 disabled:opacity-30 cursor-pointer"
-                          title="Đưa lên"
-                        >
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === queuedTracks.length - 1}
-                          onClick={() => moveQueueItem(idx, 1)}
-                          className="p-1 text-slate-400 hover:text-cyan-200 disabled:opacity-30 cursor-pointer"
-                          title="Đưa xuống"
-                        >
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isCurrent && queueIsPlaying) stopQueueAudio();
-                            setQueueIds((prev) => prev.filter((id) => id !== track.id));
-                            if (track.sourceType === "uploaded") {
-                              setExternalSleepTracks((prev) =>
-                                prev.filter((t) => t.id !== track.id)
-                              );
-                              void deleteSleepUploadTrack(track.id);
-                            }
-                          }}
-                          className="p-1 text-slate-400 hover:text-rose-300 cursor-pointer"
-                          title="Gỡ khỏi hàng đợi"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Right: Sleep Fade-Out Timer Controls */}
-            <div className="lg:col-span-5 rounded-lg bg-[#040D15] border border-cyan-500/20 p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
-                  <Moon className="w-3.5 h-3.5" />
-                  Hẹn giờ tự tắt (Fade-out)
-                </span>
-                {sleepRemainingSec > 0 ? (
-                  <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
-                    Còn {formatSleepCountdown(sleepRemainingSec)}
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-slate-400">Đang tắt</span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {[0, 5, 15, 30, 45, 60].map((mins) => (
-                  <button
-                    key={mins}
-                    type="button"
-                    onClick={() => activateSleepTimer(mins)}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold tabular-nums cursor-pointer ${
-                      sleepMinutesPreset === mins
-                        ? "bg-amber-500/25 border-amber-400 text-amber-100"
-                        : "bg-[#081622] border-slate-700 text-slate-300 hover:border-cyan-400/50"
-                    }`}
-                  >
-                    {mins === 0 ? "Tắt hẹn giờ" : `${mins} phút`}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2 text-[11px]">
-                <span className="text-slate-400 shrink-0">Tùy chỉnh (phút):</span>
+            <div className="flex flex-col md:flex-row items-center gap-3 md:gap-4 pt-1">
+              {/* Left: Volume Slider + Skip & Loop */}
+              <div className="flex items-center gap-2.5 shrink-0">
+                <Volume2 className="w-4 h-4 text-[#f5dfa8]" />
                 <input
-                  type="number"
-                  min={1}
-                  max={240}
-                  value={customSleepMinutes}
-                  onChange={(e) => setCustomSleepMinutes(e.target.value)}
-                  className="w-16 px-2 py-1 rounded bg-[#071622] border border-slate-700 font-mono text-slate-100 tabular-nums"
+                  type="range"
+                  aria-label="Âm lượng tổng"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={masterVolume}
+                  onChange={(e) => setMasterVolume(Number(e.target.value))}
+                  className="siren-slider w-20 sm:w-24"
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    const mins = Math.max(1, Math.min(240, parseInt(customSleepMinutes, 10) || 20));
-                    activateSleepTimer(mins);
-                  }}
-                  className="px-2.5 py-1 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-100 font-semibold cursor-pointer"
+                  disabled={queuedTracks.length === 0}
+                  onClick={() => void playQueueAtIndex(Math.max(0, queueIndex - 1))}
+                  className="p-1 text-[#bfe3f2] hover:text-white disabled:opacity-35 cursor-pointer"
+                  title="Bài trước"
                 >
-                  Đặt
+                  <SkipBack className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={queuedTracks.length === 0}
+                  onClick={() =>
+                    void playQueueAtIndex((queueIndex + 1) % Math.max(1, queuedTracks.length))
+                  }
+                  className="p-1 text-[#bfe3f2] hover:text-white disabled:opacity-35 cursor-pointer"
+                  title="Bài tiếp"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueueLoop((v) => !v)}
+                  title="Lặp toàn bộ hàng đợi"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    queueLoop ? "text-[#fff4d6]" : "text-[#8bbad0]/60 hover:text-white"
+                  }`}
+                >
+                  <Repeat className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-800">
-                <span className="text-slate-400">Thời gian nhỏ dần âm:</span>
-                <div className="inline-flex rounded bg-[#071622] border border-slate-700 p-0.5">
-                  {[15, 30, 60].map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => setFadeOutWindowSec(sec)}
-                      className={`px-2 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
-                        fadeOutWindowSec === sec
-                          ? "bg-emerald-500/25 text-emerald-200"
-                          : "text-slate-400"
-                      }`}
-                    >
-                      {sec}s
-                    </button>
-                  ))}
+              {/* Center: Interactive Progress Bar & Readout */}
+              <div className="flex-1 w-full min-w-0 space-y-1">
+                <div
+                  role="slider"
+                  aria-label="Thanh tiến độ phát"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(barProgressPct)}
+                  tabIndex={0}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pct = (e.clientX - rect.left) / rect.width;
+                    handleSeekBar(pct);
+                  }}
+                  className="relative h-1.5 rounded-full bg-white/15 cursor-pointer overflow-visible"
+                >
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#ebd49c] via-[#fff6dc] to-[#67e8f9]"
+                    style={{ width: `${barProgressPct}%` }}
+                  />
+                  <span
+                    style={{ left: `${barProgressPct}%` }}
+                    className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#fff6dc] shadow-[0_0_10px_#fff6dc]"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[#e2f5ff] tabular-nums">
+                  <span className="truncate">
+                    {pauseCountdownSec > 0
+                      ? `Nghỉ chuyển bài (${pauseCountdownSec}s)...`
+                      : `${formatTimecode(barCurrentSec)} / ${
+                          barDurationSec > 0 ? formatTimecode(barDurationSec) : "--:--"
+                        } · ${barTitle}`}
+                  </span>
+                  {currentTrackRepeatLabel && (
+                    <span className="text-[#f5dfa8] shrink-0">{currentTrackRepeatLabel}</span>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                <span className="inline-flex items-center gap-1">
-                  <Volume2 className="w-3.5 h-3.5 text-cyan-300" />
-                  Độ lớn đầu ra hiện tại:
+              {/* Right: Slumber Mode Status Pill */}
+              <button
+                type="button"
+                onClick={handleEnterSleepMode}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 border border-[#f5dfa8]/45 text-[11px] font-medium text-[#fff6dc] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Moon className="w-3 h-3 fill-[#f5dfa8] text-[#f5dfa8]" />
+                <span>
+                  {sleepMinutesPreset > 0
+                    ? `Slumber · ${Math.ceil(sleepRemainingSec / 60)}m`
+                    : "Slumber Mode Ready"}
                 </span>
-                <span className="font-mono text-cyan-200 font-semibold">
-                  {Math.round(currentFadeGain * 100)}%
-                </span>
-              </div>
-
-              {activeQueueTrack && (
-                <div className="text-[11px] text-slate-300 truncate">
-                  Đang nạp: <span className="text-emerald-200 font-semibold">{activeQueueTrack.fileName}</span>
-                </div>
-              )}
+              </button>
             </div>
           </div>
         </div>
-      )}
+      </div>
 
-      {fallbackNotice && (
-        <div className="relative z-10 rounded-xl bg-amber-950/60 border border-amber-400/40 px-3.5 py-2 text-xs text-amber-200">
-          {fallbackNotice}
-        </div>
-      )}
-
-      {filteredRecords.length === 0 ? (
-        <div className="relative z-10 py-14 text-center rounded-xl bg-[#05101A]/70 border border-dashed border-cyan-500/25 space-y-2">
-          <History className="w-9 h-9 text-cyan-400/50 mx-auto" />
-          <p className="text-sm font-semibold text-slate-200">
-            {records.length === 0
-              ? "Chưa có bản thu nào trong Lịch Sử"
-              : "Không tìm thấy bản thu phù hợp với bộ lọc"}
-          </p>
-          <p className="text-xs text-slate-400">
-            Sau khi tạo giọng nói ở tab Kịch Bản, bản thu sẽ tự động được lưu tại đây hoặc khi bạn bấm nút Lưu.
-          </p>
-        </div>
-      ) : (
-        <div className="relative z-10 space-y-3">
-          {filteredRecords.map((record) => {
-            const isPlaying = playingId === record.id;
-            const isLoadingPlay = loadingPlayId === record.id;
-            const isExporting = exportingId === record.id;
-            const quality = rowQualityMap[record.id] || "mp3_320";
-            const canEditScript = recentEditableIds.has(record.id);
-            const isEditingScript = editingScriptId === record.id;
-            const acousticLabel =
-              ACOUSTIC_PRESETS.find((a) => a.id === record.acousticPreset)?.name || "Phòng thu chuẩn";
-
-            return (
-              <div
-                key={record.id}
-                className={`rounded-xl border p-4 transition-colors ${
-                  isPlaying
-                    ? "bg-[#082534]/85 border-emerald-400/55"
-                    : "bg-[#071622]/85 border-cyan-500/20 hover:border-cyan-400/40"
-                }`}
-              >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  {/* Left: Play Button + Name & Metadata */}
-                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePlay(record)}
-                      disabled={isLoadingPlay}
-                      className="siren-play-orb w-11 h-11 rounded-full flex items-center justify-center text-cyan-100 shrink-0 cursor-pointer"
-                      title={isPlaying ? "Dừng nghe lại" : "Nghe lại bản thu"}
-                    >
-                      {isLoadingPlay ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : isPlaying ? (
-                        <Pause className="w-4 h-4 fill-current" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-current ml-0.5" />
-                      )}
-                    </button>
-
-                    <div className="min-w-0 flex-1 space-y-1">
-                      {editingId === record.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={draftName}
-                            onChange={(e) => setDraftName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") commitRename(record.id);
-                              if (e.key === "Escape") setEditingId(null);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-[#040D15] border border-emerald-400/60 text-xs font-mono text-white focus:outline-none w-64"
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            onClick={() => commitRename(record.id)}
-                            className="p-1.5 rounded-md bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/35 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            className="p-1.5 rounded-md bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-sm font-semibold text-slate-100 truncate">
-                            {record.fileName}
-                          </h3>
-                          <button
-                            type="button"
-                            onClick={() => startEditing(record)}
-                            title="Đổi tên tệp"
-                            className="p-1 rounded-md text-slate-400 hover:text-cyan-200 hover:bg-cyan-500/15 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          {record.languages.map((lang) => (
-                            <span
-                              key={lang}
-                              className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-[10px] font-mono font-semibold text-cyan-200"
-                            >
-                              {LANGUAGE_META[lang].codeLabel}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      <p className="text-xs text-slate-400 line-clamp-1">{record.scriptPreview}</p>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
-                        <span className="text-cyan-200 font-mono">{formatTimecode(record.durationSec)}</span>
-                        <span>{formatFileSize(record.byteSize)}</span>
-                        <span>{record.globalSpeed.toFixed(2)}x · {record.globalPitch > 0 ? `+${record.globalPitch}` : record.globalPitch} st</span>
-                        <span>{acousticLabel}</span>
-                        <span>{formatDate(record.createdAt)}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Format Selector + Download + SRT + Delete */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <select
-                      aria-label="Định dạng tải xuống"
-                      value={quality}
-                      onChange={(e) =>
-                        setRowQualityMap((prev) => ({
-                          ...prev,
-                          [record.id]: e.target.value as ExportQualityKey,
-                        }))
-                      }
-                      className="px-2.5 py-1.5 rounded-lg bg-[#05101A] border border-cyan-500/30 text-xs text-slate-200 focus:outline-none cursor-pointer"
-                    >
-                      <option value="mp3_320" className="bg-[#081622]">
-                        MP3 · 320 kbps
-                      </option>
-                      <option value="mp3_192" className="bg-[#081622]">
-                        MP3 · 192 kbps
-                      </option>
-                      <option value="wav_lossless" className="bg-[#081622]">
-                        WAV · Lossless
-                      </option>
-                    </select>
-
-                    <button
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => handleDownload(record)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-semibold text-emerald-100 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      {isExporting ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      Tải về
-                    </button>
-
-                    {record.cues && record.cues.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadSrt(record)}
-                        title="Tải phụ đề .SRT"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#091D2C] hover:bg-[#102C42] border border-amber-400/35 text-xs font-semibold text-amber-200 cursor-pointer"
-                      >
-                        <Subtitles className="w-3.5 h-3.5" />
-                        SRT
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => addRecordToQueue(record.id)}
-                      title="Thêm vào hàng đợi phát nối tiếp & hẹn giờ ngủ"
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                        queueIds.includes(record.id)
-                          ? "bg-emerald-500/20 border-emerald-400/45 text-emerald-100"
-                          : "bg-[#091D2C] hover:bg-[#102C42] border-cyan-500/35 text-cyan-200"
-                      }`}
-                    >
-                      <ListMusic className="w-3.5 h-3.5" />
-                      {queueIds.includes(record.id) ? "Đã xếp hàng" : "+ Hàng đợi"}
-                    </button>
-
-                    {canEditScript && (
-                      <button
-                        type="button"
-                        onClick={() => toggleScriptEditor(record)}
-                        title="Chỉnh sửa hoặc mở lại kịch bản này"
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
-                          isEditingScript
-                            ? "bg-cyan-500/25 border-cyan-300/60 text-cyan-100"
-                            : "bg-[#091D2C] hover:bg-[#102C42] border-cyan-400/35 text-cyan-200"
-                        }`}
-                      >
-                        <FileEdit className="w-3.5 h-3.5" />
-                        Sửa kịch bản
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (playingId === record.id) {
-                          revokeActiveAudio();
-                          setPlayingId(null);
-                        }
-                        if (editingScriptId === record.id) {
-                          setEditingScriptId(null);
-                        }
-                        onDelete(record.id);
-                      }}
-                      title="Xóa bản thu"
-                      className="p-2 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {canEditScript && isEditingScript && (
-                  <div className="mt-4 pt-3.5 border-t border-cyan-500/20 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-cyan-200">
-                        Chỉnh sửa kịch bản đã lưu
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        {draftScript.length.toLocaleString()} ký tự · Lưu trực tiếp hoặc mở vào trình soạn để tạo lại giọng nói
-                      </span>
-                    </div>
-
-                    <textarea
-                      value={draftScript}
-                      onChange={(e) => setDraftScript(e.target.value)}
-                      rows={6}
-                      spellCheck={false}
-                      placeholder="Nhập nội dung kịch bản..."
-                      className="w-full rounded-xl bg-[#040D15] border border-cyan-500/35 focus:border-emerald-400 p-3 text-xs sm:text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none resize-y font-sans"
-                    />
-
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingScriptId(null)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer"
-                      >
-                        Đóng
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!draftScript.trim() || savingScriptId === record.id}
-                        onClick={() => commitScriptEdit(record.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-xs font-semibold text-cyan-100 cursor-pointer disabled:opacity-50"
-                      >
-                        {savingScriptId === record.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Save className="w-3.5 h-3.5" />
-                        )}
-                        Lưu kịch bản
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!draftScript.trim()}
-                        onClick={() => handleOpenInMainEditor(record)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-xs font-semibold text-emerald-100 cursor-pointer disabled:opacity-50"
-                      >
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                        Mở vào Kịch Bản để tạo lại
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
+      {/* FULL-SCREEN ULTRA-LOW-GLARE SLEEP OVERLAY */}
+      <SlumberSleepOverlay
+        open={isSleepOverlayOpen}
+        trackTitle={activeQueueTrack?.fileName || barTitle}
+        isPlaying={queueIsPlaying}
+        pauseCountdownSec={pauseCountdownSec}
+        currentTimeSec={queueCurrentSec}
+        durationSec={queueDurationSec}
+        sleepRemainingSec={sleepRemainingSec}
+        currentRepeatProgress={currentTrackRepeatLabel}
+        fadeGainPct={Math.round(currentFadeGain * 100)}
+        onTogglePlay={() => void toggleQueuePlayPause()}
+        onPrev={() => void playQueueAtIndex(Math.max(0, queueIndex - 1))}
+        onNext={() => void playQueueAtIndex((queueIndex + 1) % Math.max(1, queuedTracks.length))}
+        onClose={() => setIsSleepOverlayOpen(false)}
+      />
+    </div>
   );
 };

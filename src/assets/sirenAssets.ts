@@ -12,6 +12,13 @@ import masterConsoleBgUrl from "./images/master_console_bg_1798105839602.jpg";
 import masterPearlCoreUrl from "./images/master_pearl_core_1798105814970.jpg";
 import masterMedallionGlassUrl from "./images/master_medallion_glass_1798105816320.jpg";
 import masterSirenCavernIconUrl from "./images/master_siren_cavern_icon_1798105816570.jpg";
+import archiveCelestialBgUrl from "./images/archive_celestial_bg_1798546423776.jpg";
+import slumberCrescentMoonDialUrl from "./images/slumber_crescent_moon_dial_1798546424566.jpg";
+import slumberPearlBeadUrl from "./images/slumber_pearl_bead_1798546423567.jpg";
+import archiveScrollCompassRoseUrl from "./images/archive_scroll_compass_rose_1798546423246.jpg";
+import archiveCrystalOceanBgUrl from "./images/archive_crystal_ocean_bg_1798548123232.jpg";
+import crystalGlassCausticSheenUrl from "./images/crystal_glass_caustic_sheen_1798549356189.jpg";
+import slumberCrescentOrbOnlyUrl from "./images/slumber_crescent_orb_only_1798548125693.jpg";
 
 export const SIREN_ASSETS = {
   // Bespoke AI-generated Tidal Harp Amphitheater suite
@@ -31,6 +38,14 @@ export const SIREN_ASSETS = {
   masterPearlCore: masterPearlCoreUrl,
   masterMedallionGlass: masterMedallionGlassUrl,
   masterSirenCavernIcon: masterSirenCavernIconUrl,
+  // Bespoke AI-generated Archive & Slumber Tide suite
+  archiveCelestialBg: archiveCelestialBgUrl,
+  archiveCrystalOceanBg: archiveCrystalOceanBgUrl,
+  crystalGlassCausticSheen: crystalGlassCausticSheenUrl,
+  slumberCrescentMoonDial: slumberCrescentMoonDialUrl,
+  slumberCrescentOrbOnly: slumberCrescentOrbOnlyUrl,
+  slumberPearlBead: slumberPearlBeadUrl,
+  archiveScrollCompassRose: archiveScrollCompassRoseUrl,
   // Existing studio graphic layers
   bgAbyss: "/assets/bg-abyss.png",
   frameScript: "/assets/frame-script.png",

@@ -1228,28 +1228,27 @@ export const MasterConsoleStage: React.FC<MasterConsoleStageProps> = ({
                 top: `${(PEARL_CY / 430) * 100}%`,
                 transform: "translate(-50%, -50%)",
               }}
-              className="pointer-events-none absolute z-10 flex items-center justify-center w-[21%] max-w-[235px] aspect-square"
+              className="pointer-events-none absolute z-10 flex items-center justify-center w-[24.5%] max-w-[270px] aspect-square"
             >
               <img
-                src={SIREN_ASSETS.masterPearlCore}
+                src="/assets/aistudio/Gemini_Generated_Image_eb266599aaf758ca_f1f14f20.png"
                 alt=""
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-contain select-none"
-                style={{ mixBlendMode: "screen" }}
+                className="w-full h-full object-contain select-none drop-shadow-[0_0_24px_rgba(103,232,249,0.34)]"
               />
-              {/* Soft readability scrim inside pearl core */}
+              {/* Soft luminosity inside the abyssal crystal core */}
               <div
-                className="absolute inset-[24%] rounded-full flex flex-col items-center justify-center text-center px-2"
+                className="absolute inset-[26%] rounded-full flex flex-col items-center justify-center text-center px-2"
                 style={{
                   background:
-                    "radial-gradient(circle, rgba(255,250,240,0.22) 0%, rgba(16,46,68,0.42) 68%, transparent 100%)",
+                    "radial-gradient(circle, rgba(103,232,249,0.12) 0%, rgba(4,20,34,0.22) 65%, transparent 100%)",
                 }}
               >
-                <span className="font-display font-semibold tracking-[0.12em] text-[#fffdf7] text-[12px] sm:text-[17px] md:text-[21px] leading-[1.06] drop-shadow-[0_2px_10px_rgba(2,14,26,0.9)]">
+                <span className="font-display font-semibold tracking-[0.12em] text-[#fffdf7] text-[12px] sm:text-[17px] md:text-[21px] leading-[1.06] drop-shadow-[0_2px_10px_rgba(2,14,26,0.95)]">
                   {pearlLine1}
                 </span>
                 {pearlLine2 && (
-                  <span className="font-display font-semibold tracking-[0.1em] text-[#fff7e2] text-[11px] sm:text-[15px] md:text-[18px] leading-[1.06] drop-shadow-[0_2px_10px_rgba(2,14,26,0.9)]">
+                  <span className="font-display font-semibold tracking-[0.1em] text-[#fff7e2] text-[11px] sm:text-[15px] md:text-[18px] leading-[1.06] drop-shadow-[0_2px_10px_rgba(2,14,26,0.95)]">
                     {pearlLine2}
                   </span>
                 )}

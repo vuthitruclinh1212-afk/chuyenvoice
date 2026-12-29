@@ -617,88 +617,18 @@ export default function App() {
 
       const summaryNote =
         apiCallsMade === 0 && cacheHits > 0
-          ? `Đã tái sử dụng bộ nhớ đệm (0 Token mới tiêu thụ)!`
+          ? `Đã tái sử dụng bộ nhớ đệm (0 Token mới tiêu thụ)! Bấm nút Lưu ở thanh phát bên dưới nếu muốn giữ bản thu này trong Thư Viện.`
           : `Hoàn tất lồng tiếng trong ${apiCallsMade} lượt gọi API${
               cacheHits > 0 ? ` (${cacheHits} đoạn dùng lại từ đệm)` : ""
-            }. Mọi chỉnh sửa tốc độ, cao độ, nghỉ giữa câu, luyện nói (tắt vai) & âm học bên dưới đều tốn 0 Token.`;
+            }. Mọi chỉnh sửa tốc độ, cao độ, âm học đều tốn 0 Token — bấm Lưu ở thanh phát để đưa vào Thư Viện.`;
       setStatusBanner(summaryNote);
-
-      // Process immediately for auto-saving into IndexedDB history so user never loses a take
-      const dspOut = await processMasterChunksAsync(
-        builtChunks,
-        globalSpeed,
-        globalPitch,
-        pauseBetweenMs,
-        shadowingMute
-      );
-      const acousticOut = await applyAcousticPresetToWav(
-        dspOut.wavBuffer,
-        acousticPreset,
-        acousticFineTune
-      );
-      const mastered = applyBackgroundMixToWav(acousticOut.wavBuffer, {
-        bgmId,
-        bgmVolume,
-        autoDucking,
-        customBgmSamples,
-      });
 
       recordUsageEvent({
         charsConverted: apiCallsMade > 0 ? parsedScript.charCount : 0,
-        audioDurationSec: mastered.durationSec,
+        audioDurationSec: cursorSec / Math.max(0.25, globalSpeed),
         apiCalls: apiCallsMade,
         cacheHits,
       });
-
-      const cleanTitle =
-        fileName.trim() ||
-        parsedScript.detectedTitle
-          .toLowerCase()
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "") ||
-        `voxstage-${Date.now()}`;
-
-      const newMeta: HistoryRecordMeta = {
-        id: `take-${Date.now()}`,
-        fileName: cleanTitle,
-        createdAt: new Date().toISOString(),
-        durationSec: mastered.durationSec,
-        characterCount: parsedScript.characters.length,
-        segmentCount: parsedScript.turnCount,
-        languages: parsedScript.detectedLanguages,
-        globalSpeed,
-        globalPitch,
-        pauseBetweenMs,
-        acousticPreset,
-        scriptPreview: scriptText.replace(/\s+/g, " ").trim().slice(0, 140),
-        scriptText,
-        studioSettings: {
-          voiceMode,
-          maleVoice,
-          femaleVoice,
-          singleVoice,
-          selectedEmotionIdx,
-          detectTitle,
-          titleGender,
-          titlePauseSec,
-          defaultNarratorGender,
-          characterVoiceMap,
-          characterGenderMap,
-        },
-        charactersSummary: parsedScript.characters.map((c) => `${c.name} (${c.voiceName})`),
-        waveformPeaks: dspOut.waveformPeaks,
-        byteSize: mastered.wavBlob.size,
-        cues: builtCues,
-      };
-
-      const saveRes = await saveHistoryRecord(newMeta, mastered.wavBlob);
-      if (saveRes.ok) {
-        setHistoryRecords((prev) => [newMeta, ...prev]);
-      } else if (saveRes.error) {
-        setErrorMessage(saveRes.error);
-      }
     } catch (err: any) {
       setErrorMessage(
         extractReadableError(err, "Lỗi khi tổng hợp giọng nói. Vui lòng thử lại.")
@@ -1012,13 +942,15 @@ export default function App() {
                 ? SIREN_ASSETS.nocturnalCastBg
                 : activeTab === "master"
                 ? SIREN_ASSETS.masterConsoleBg
+                : activeTab === "history"
+                ? SIREN_ASSETS.archiveCrystalOceanBg
                 : SIREN_ASSETS.amphitheaterBg
             }
             alt=""
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover object-center select-none transition-all duration-500 ${
-              activeTab === "cast" || activeTab === "master"
-                ? "brightness-[1.06] contrast-[1.06] saturate-[1.08]"
+              activeTab === "cast" || activeTab === "master" || activeTab === "history"
+                ? "brightness-[1.08] contrast-[1.06] saturate-[1.12]"
                 : "brightness-[1.06] contrast-[1.03] saturate-[1.08]"
             }`}
           />
@@ -1032,6 +964,8 @@ export default function App() {
                 ? "radial-gradient(ellipse 58% 48% at 44% 0%, rgba(165, 243, 252, 0.34) 0%, rgba(56, 189, 248, 0.14) 44%, transparent 78%), linear-gradient(180deg, rgba(4, 24, 38, 0.08) 0%, rgba(4, 20, 34, 0.14) 62%, rgba(2, 12, 22, 0.42) 100%)"
                 : activeTab === "master"
                 ? "radial-gradient(ellipse 62% 48% at 50% 0%, rgba(103, 232, 249, 0.24) 0%, rgba(14, 116, 144, 0.12) 48%, transparent 78%), linear-gradient(180deg, rgba(3, 18, 30, 0.14) 0%, rgba(3, 16, 28, 0.22) 60%, rgba(2, 10, 18, 0.62) 100%)"
+                : activeTab === "history"
+                ? "radial-gradient(ellipse 68% 50% at 45% 20%, rgba(56, 189, 248, 0.16) 0%, rgba(14, 116, 144, 0.08) 50%, transparent 80%), linear-gradient(180deg, rgba(4, 22, 38, 0.14) 0%, rgba(3, 18, 32, 0.12) 60%, rgba(2, 12, 22, 0.38) 100%)"
                 : "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
           }}
         />
@@ -1040,7 +974,9 @@ export default function App() {
           className="absolute inset-0"
           style={{
             background:
-              "radial-gradient(ellipse 75% 70% at 50% 48%, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.42) 52%, rgba(0, 0, 0, 0.74) 84%, rgba(0, 0, 0, 0.86) 100%)",
+              activeTab === "history"
+                ? "radial-gradient(ellipse 80% 74% at 50% 48%, rgba(2, 12, 22, 0.06) 0%, rgba(2, 10, 20, 0.24) 56%, rgba(1, 8, 16, 0.52) 100%)"
+                : "radial-gradient(ellipse 75% 70% at 50% 48%, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.42) 52%, rgba(0, 0, 0, 0.74) 84%, rgba(0, 0, 0, 0.86) 100%)",
           }}
         />
       </div>
