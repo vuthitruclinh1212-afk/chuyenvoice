@@ -1,6 +1,5 @@
 import React, { useRef, useState } from "react";
 import { Repeat, Sparkles } from "lucide-react";
-import { SIREN_ASSETS } from "../assets/sirenAssets";
 
 interface MoonPhaseSleepDialProps {
   sleepMinutesPreset: number;
@@ -255,14 +254,13 @@ export const MoonPhaseSleepDial: React.FC<MoonPhaseSleepDialProps> = ({
           })}
         </svg>
 
-        {/* Sculpted Pearlescent-Crystal Crescent Moon Cradling Lower-Left Arc */}
+        {/* Sculpted Crystal & Silver Crescent Moon Cradling Lower-Left Arc */}
         <img
-          src={SIREN_ASSETS.slumberCrescentOrbOnly}
+          src="/assets/aistudio/Gemini_Generated_Image_719b503b12c2ff1f_1c18f9d9.png"
           alt=""
           referrerPolicy="no-referrer"
           aria-hidden="true"
-          className="pointer-events-none select-none absolute -left-1 top-3 w-[196px] h-[196px] object-contain opacity-95 -rotate-12"
-          style={{ mixBlendMode: "screen" }}
+          className="pointer-events-none select-none absolute -left-2 top-1 w-[212px] h-[212px] object-contain drop-shadow-[0_0_18px_rgba(103,232,249,0.42)]"
         />
 
         {/* Frosted Crystal Center Readout Sphere */}
@@ -317,12 +315,12 @@ export const MoonPhaseSleepDial: React.FC<MoonPhaseSleepDialProps> = ({
           )}
         </div>
 
-        {/* Loop Queue ∞ Floating Pill Nestled on Lower-Right Edge (matches mockup) */}
+        {/* Loop Queue ∞ Floating Pill Nestled Cleanly Below Lower-Right Arc */}
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleQueueLoop}
-          className={`absolute -right-2 bottom-2 z-20 inline-flex items-center gap-1.5 px-3 py-1 rounded-full border backdrop-blur-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`absolute right-0 -bottom-6 z-20 inline-flex items-center gap-1.5 px-3 py-1 rounded-full border backdrop-blur-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             queueLoop
               ? "bg-gradient-to-r from-[#0e3c5c]/88 to-[#174d70]/88 border-[#f3dda9]/75 text-[#fff6dc] shadow-[0_0_16px_rgba(243,221,169,0.34)]"
               : "bg-[#072135]/80 hover:bg-[#0d324d] border-[#a5f3fc]/35 text-[#bfe3f2]"
@@ -335,6 +333,7 @@ export const MoonPhaseSleepDial: React.FC<MoonPhaseSleepDialProps> = ({
           {queueLoop && <Sparkles className="w-2.5 h-2.5 text-[#a5f3fc]" />}
         </button>
       </div>
+      <div className="h-5" aria-hidden="true" />
 
       {/* Optional Custom Minute / Off Quick Controls */}
       {showCustomPopover && (
