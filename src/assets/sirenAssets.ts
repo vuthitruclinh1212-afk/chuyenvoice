@@ -19,6 +19,20 @@ import archiveScrollCompassRoseUrl from "./images/archive_scroll_compass_rose_17
 import archiveCrystalOceanBgUrl from "./images/archive_crystal_ocean_bg_1798548123232.jpg";
 import crystalGlassCausticSheenUrl from "./images/crystal_glass_caustic_sheen_1798549356189.jpg";
 import slumberCrescentOrbOnlyUrl from "./images/slumber_crescent_orb_only_1798548125693.jpg";
+import vaultCelestialMirrorBgUrl from "./images/vault_celestial_mirror_bg_1798562311478.jpg";
+import vaultPearlMedallionRingUrl from "./images/vault_pearl_medallion_ring_1798562298332.jpg";
+import portraitSeraphinaUrl from "./images/portrait_siren_seraphina_1798562298833.jpg";
+import portraitMelisandeUrl from "./images/portrait_whisper_melisande_1798562962204.jpg";
+import portraitOrionUrl from "./images/portrait_narrator_orion_1798562300090.jpg";
+import portraitCoralieUrl from "./images/portrait_youthful_coralie_1798562300644.jpg";
+import portraitNoctisUrl from "./images/portrait_noctis_dramatic_1798564387618.jpg";
+import vaultCrystalBubbleShellUrl from "./images/vault_crystal_bubble_shell_1798564388004.jpg";
+import vaultAuditionCardBezelUrl from "./images/vault_audition_card_bezel_1798564397913.jpg";
+import vaultStardustShimmerUrl from "./images/vault_stardust_shimmer_1798564437543.jpg";
+import castCaptainMaleUrl from "./images/cast_captain_male_1798088894461.jpg";
+import castChorusVioletUrl from "./images/cast_chorus_violet_1798088895222.jpg";
+import castNarratorGoldUrl from "./images/cast_narrator_gold_1798088893993.jpg";
+import castSirenFemaleUrl from "./images/cast_siren_female_1798088893451.jpg";
 
 export const SIREN_ASSETS = {
   // Bespoke AI-generated Tidal Harp Amphitheater suite
@@ -33,6 +47,10 @@ export const SIREN_ASSETS = {
   orbGoldAstrolabe: orbGoldAstrolabeUrl,
   orbPearlSilver: orbPearlSilverUrl,
   orbVioletMist: orbVioletMistUrl,
+  castCaptainMale: castCaptainMaleUrl,
+  castChorusViolet: castChorusVioletUrl,
+  castNarratorGold: castNarratorGoldUrl,
+  castSirenFemale: castSirenFemaleUrl,
   // Bespoke AI-generated Master Acoustic Resonance Console suite
   masterConsoleBg: masterConsoleBgUrl,
   masterPearlCore: masterPearlCoreUrl,
@@ -46,6 +64,17 @@ export const SIREN_ASSETS = {
   slumberCrescentOrbOnly: slumberCrescentOrbOnlyUrl,
   slumberPearlBead: slumberPearlBeadUrl,
   archiveScrollCompassRose: archiveScrollCompassRoseUrl,
+  // Bespoke AI-generated Voice Conservatory & Mirror Bubble Vault suite
+  vaultCelestialMirrorBg: vaultCelestialMirrorBgUrl,
+  vaultPearlMedallionRing: vaultPearlMedallionRingUrl,
+  vaultCrystalBubbleShell: vaultCrystalBubbleShellUrl,
+  vaultAuditionCardBezel: vaultAuditionCardBezelUrl,
+  vaultStardustShimmer: vaultStardustShimmerUrl,
+  portraitSeraphina: portraitSeraphinaUrl,
+  portraitMelisande: portraitMelisandeUrl,
+  portraitOrion: portraitOrionUrl,
+  portraitCoralie: portraitCoralieUrl,
+  portraitNoctis: portraitNoctisUrl,
   // Existing studio graphic layers
   bgAbyss: "/assets/bg-abyss.png",
   frameScript: "/assets/frame-script.png",

@@ -1767,7 +1767,7 @@ export const ScriptOrchestratorPanel: React.FC<ScriptOrchestratorPanelProps> = (
       </div>
 
       {/* Overlapping Iridescent Pearl "WEAVE VOICE" CTA Pill anchored at bottom center edge */}
-      <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 z-20">
+      <div className="absolute -bottom-11 left-1/2 -translate-x-1/2 z-20">
         <button
           type="button"
           disabled={isGenerating || parsed.turnCount === 0}

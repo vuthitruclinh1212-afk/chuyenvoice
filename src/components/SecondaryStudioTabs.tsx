@@ -1,13 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import {
-  Users,
-  Download,
-  Volume2,
-  Play,
-  Pause,
-  Check,
-  Sparkles,
-} from "lucide-react";
+import React from "react";
+import { Users } from "lucide-react";
 import {
   AcousticFineTune,
   AcousticPresetId,
@@ -19,6 +11,7 @@ import {
 } from "../types/studio";
 import { BronzeFiligreeCorners, MiniSirenWave } from "./SirenChrome";
 import { MasterConsoleStage } from "./MasterConsoleStage";
+import { VoiceVaultStage } from "./VoiceVaultStage";
 
 /**
  * TAB 2: Dàn Diễn Viên — Full Multi-Character Casting Desk (supports 3+ distinct roles!)
@@ -238,232 +231,16 @@ export const MasterAcousticSubtitleTab: React.FC<{
 };
 
 /**
- * TAB 5: Kho Giọng Ca — 11 Curated Siren Voices with Pre-Recorded 0-Token Audition Samples
+ * TAB 5: Kho Giọng Ca — 3D Pearl Bubble Carousel, Mirror-Water Reflections & Audition Deck
  */
 export const VoiceVaultTab: React.FC<{
   maleVoice: VoiceId;
   femaleVoice: VoiceId;
+  characters?: DetectedCharacter[];
+  onAssignCharacterVoice?: (charKey: string, voice: VoiceId) => void;
   onAssignDefaultMale: (v: VoiceId) => void;
   onAssignDefaultFemale: (v: VoiceId) => void;
-}> = ({ maleVoice, femaleVoice, onAssignDefaultMale, onAssignDefaultFemale }) => {
-  const [genderFilter, setGenderFilter] = useState<"all" | "male" | "female">("all");
-  const [playingVoice, setPlayingVoice] = useState<VoiceId | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  const stopAudition = () => {
-    if (audioRef.current) {
-      audioRef.current.onended = null;
-      audioRef.current.onerror = null;
-      audioRef.current.pause();
-      audioRef.current.removeAttribute("src");
-      audioRef.current.load();
-      audioRef.current = null;
-    }
-    setPlayingVoice(null);
-  };
-
-  useEffect(() => {
-    return () => stopAudition();
-  }, []);
-
-  const handlePlayPreRecorded = async (voiceId: VoiceId, sampleAudioUrl: string) => {
-    if (playingVoice === voiceId) {
-      stopAudition();
-      return;
-    }
-    stopAudition();
-    setErrorMsg(null);
-
-    try {
-      const audio = new Audio(sampleAudioUrl);
-      audioRef.current = audio;
-      audio.onended = () => stopAudition();
-      audio.onerror = () => {
-        stopAudition();
-        setErrorMsg(`Không thể phát bản thu mẫu của giọng ${voiceId}.`);
-      };
-      await audio.play();
-      setPlayingVoice(voiceId);
-    } catch (err: any) {
-      stopAudition();
-      setErrorMsg(err?.message || "Trình duyệt chặn phát âm thanh, hãy bấm lại nút Nghe thử.");
-    }
-  };
-
-  const maleCount = VOICE_CATALOG.filter((v) => v.gender === "male").length;
-  const femaleCount = VOICE_CATALOG.filter((v) => v.gender === "female").length;
-  const visibleVoices = VOICE_CATALOG.filter(
-    (v) => genderFilter === "all" || v.gender === genderFilter
-  );
-
-  return (
-    <section className="relative siren-bronze-panel rounded-2xl p-5 sm:p-6 space-y-5">
-      <BronzeFiligreeCorners />
-
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#C89246]/30">
-        <div>
-          <h2 className="font-crest text-base sm:text-lg font-semibold tracking-[0.09em] text-[#F1E3C6] uppercase flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-cyan-300" />
-            Kho Giọng Ca Siren ({VOICE_CATALOG.length} Giọng · Thu Sẵn 0 Token)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Toàn bộ {VOICE_CATALOG.length} giọng đọc ({maleCount} Nam · {femaleCount} Nữ) đều đã được thu sẵn bản mẫu chất lượng phòng thu — nghe thử tức thì, hoàn toàn không tốn Token API.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-lg bg-[#05101A] border border-cyan-500/30 p-0.5">
-          <button
-            type="button"
-            onClick={() => setGenderFilter("all")}
-            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-              genderFilter === "all"
-                ? "bg-cyan-500/25 text-cyan-100"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Tất cả ({VOICE_CATALOG.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setGenderFilter("male")}
-            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-              genderFilter === "male"
-                ? "bg-emerald-500/25 text-emerald-100"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Nam ({maleCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setGenderFilter("female")}
-            className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-              genderFilter === "female"
-                ? "bg-purple-500/25 text-purple-100"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Nữ ({femaleCount})
-          </button>
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="relative z-10 rounded-xl bg-rose-950/60 border border-rose-400/40 px-3.5 py-2 text-xs text-rose-100">
-          {errorMsg}
-        </div>
-      )}
-
-      <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {visibleVoices.map((voice, idx) => {
-          const isSelectedDefault =
-            (voice.gender === "male" && maleVoice === voice.id) ||
-            (voice.gender === "female" && femaleVoice === voice.id);
-          const isPlaying = playingVoice === voice.id;
-
-          const waveTone =
-            voice.accentColor === "amethyst"
-              ? "amethyst"
-              : voice.accentColor === "amber"
-              ? "amber"
-              : voice.accentColor === "emerald"
-              ? "emerald"
-              : "teal";
-
-          return (
-            <div
-              key={voice.id}
-              className={`rounded-xl border p-4 flex flex-col justify-between gap-3.5 transition-colors ${
-                isPlaying
-                  ? "bg-gradient-to-br from-[#0D3245]/90 to-[#071D2C]/95 border-cyan-300/75"
-                  : isSelectedDefault
-                  ? "bg-gradient-to-br from-[#0B283A]/85 to-[#061824]/95 border-emerald-400/55"
-                  : "bg-[#071622]/90 border-cyan-500/20 hover:border-cyan-400/45"
-              }`}
-            >
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-display text-sm font-bold text-slate-100">
-                        {voice.name}
-                      </h3>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          voice.gender === "female"
-                            ? "bg-purple-500/20 text-purple-200 border border-purple-400/35"
-                            : "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
-                        }`}
-                      >
-                        {voice.gender === "female" ? "Nữ" : "Nam"}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/25 text-[10px] font-mono text-cyan-200">
-                        0 Token
-                      </span>
-                    </div>
-                    <div className="text-xs text-cyan-300 mt-0.5">{voice.sirenTitle}</div>
-                  </div>
-                  <MiniSirenWave tone={waveTone} seed={idx + 4} />
-                </div>
-
-                <p className="text-xs text-slate-300/90 leading-relaxed">{voice.description}</p>
-                <div className="text-[11px] text-amber-200/80">Phù hợp: {voice.bestFor}</div>
-
-                <div className="rounded-lg bg-[#040D15]/85 border border-slate-800 px-3 py-2 text-xs text-slate-300 italic">
-                  "{voice.sampleLineVi}"
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handlePlayPreRecorded(voice.id, voice.sampleAudioUrl)}
-                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
-                    isPlaying
-                      ? "bg-cyan-500/25 border-cyan-300/60 text-cyan-100"
-                      : "bg-[#0A2233] hover:bg-[#11334B] border-cyan-400/35 text-cyan-100"
-                  }`}
-                >
-                  {isPlaying ? (
-                    <Pause className="w-3.5 h-3.5" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5" />
-                  )}
-                  {isPlaying ? "Dừng" : "Nghe thử"}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    voice.gender === "male"
-                      ? onAssignDefaultMale(voice.id)
-                      : onAssignDefaultFemale(voice.id)
-                  }
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                    isSelectedDefault
-                      ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-100"
-                      : "bg-[#061522] hover:bg-emerald-500/15 border-slate-700 text-slate-200"
-                  }`}
-                >
-                  {isSelectedDefault ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Đang chọn ({voice.gender === "male" ? "Nam" : "Nữ"})
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5" />
-                      Đặt làm Giọng {voice.gender === "male" ? "Nam" : "Nữ"}
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
+  onOpenCastTab?: () => void;
+}> = (props) => {
+  return <VoiceVaultStage {...props} />;
 };

@@ -261,62 +261,17 @@ export const ArchiveScrollCard: React.FC<ArchiveScrollCardProps> = ({
         staggerOffset ? "md:mt-8" : ""
       }`}
     >
-      {/* Left 3D Frosted Crystal Scroll Cylinder Spine */}
+      {/* Left 3D Faceted Crystal, Pearl & Filigree Scroll Scepter */}
       <div
         aria-hidden="true"
-        className="relative z-20 w-7 sm:w-8 shrink-0 -my-3 flex flex-col items-center justify-between select-none"
+        className="relative z-20 w-10 sm:w-11 shrink-0 -my-3.5 flex items-center justify-center select-none"
       >
-        {/* Sculpted Baroque Antique-Gold Top Finial */}
-        <svg
-          className="w-8 h-6 drop-shadow-[0_0_10px_rgba(240,214,158,0.55)]"
-          viewBox="0 0 32 24"
-          fill="none"
-        >
-          <path d="M16 1L18.6 5.2H13.4L16 1Z" fill="#fff6de" />
-          <ellipse cx="16" cy="8.2" rx="13" ry="3.8" fill="url(#crysCapTop)" stroke="#fff4d6" strokeWidth="1" />
-          <ellipse cx="16" cy="13.2" rx="11.2" ry="3.1" fill="#184968" stroke="#d9b979" strokeWidth="1" />
-          <defs>
-            <linearGradient id="crysCapTop" x1="3" y1="8.2" x2="29" y2="8.2">
-              <stop offset="0%" stopColor="#8f6b38" />
-              <stop offset="40%" stopColor="#fff7df" />
-              <stop offset="72%" stopColor="#dfbf7f" />
-              <stop offset="100%" stopColor="#77582c" />
-            </linearGradient>
-          </defs>
-        </svg>
-
-        {/* Translucent Faceted Crystal Roller Tube */}
-        <div
-          className="flex-1 w-[24px] sm:w-[27px] -my-2 rounded-full border-x border-[#c7f2ff]/65 shadow-[6px_0_20px_rgba(2,14,24,0.6),0_0_16px_rgba(165,243,252,0.22),inset_0_0_12px_rgba(255,255,255,0.35)] relative overflow-hidden"
-          style={{
-            background:
-              "linear-gradient(90deg, rgba(14,50,76,0.88) 0%, rgba(108,184,216,0.56) 24%, rgba(235,251,255,0.72) 44%, rgba(126,204,232,0.48) 64%, rgba(16,52,78,0.86) 86%, rgba(6,22,36,0.96) 100%)",
-          }}
-        >
-          <div className="absolute inset-x-0 top-3 h-[2px] bg-gradient-to-r from-transparent via-[#faf0d7] to-transparent opacity-85" />
-          <div className="absolute inset-x-0 bottom-3 h-[2px] bg-gradient-to-r from-transparent via-[#faf0d7] to-transparent opacity-85" />
-          {/* Glossy vertical crystal prism streak */}
-          <div className="absolute inset-y-4 left-[36%] w-[3px] bg-white/55 blur-[0.8px]" />
-        </div>
-
-        {/* Sculpted Baroque Antique-Gold Bottom Finial */}
-        <svg
-          className="w-8 h-6 drop-shadow-[0_0_10px_rgba(240,214,158,0.55)]"
-          viewBox="0 0 32 24"
-          fill="none"
-        >
-          <ellipse cx="16" cy="10.8" rx="11.2" ry="3.1" fill="#184968" stroke="#d9b979" strokeWidth="1" />
-          <ellipse cx="16" cy="15.8" rx="13" ry="3.8" fill="url(#crysCapBot)" stroke="#fff4d6" strokeWidth="1" />
-          <path d="M16 23L18.6 18.8H13.4L16 23Z" fill="#fff6de" />
-          <defs>
-            <linearGradient id="crysCapBot" x1="3" y1="15.8" x2="29" y2="15.8">
-              <stop offset="0%" stopColor="#8f6b38" />
-              <stop offset="40%" stopColor="#fff7df" />
-              <stop offset="72%" stopColor="#dfbf7f" />
-              <stop offset="100%" stopColor="#77582c" />
-            </linearGradient>
-          </defs>
-        </svg>
+        <img
+          src="/assets/aistudio/Gemini_Generated_Image_14650a2315808e05_239f4721.png"
+          alt=""
+          referrerPolicy="no-referrer"
+          className="pointer-events-none select-none h-full w-[150px] max-w-none object-contain drop-shadow-[0_0_16px_rgba(165,243,252,0.48)]"
+        />
       </div>
 
       {/* Main Translucent Sea-Crystal Parchment Plate */}

@@ -944,16 +944,29 @@ export default function App() {
                 ? SIREN_ASSETS.masterConsoleBg
                 : activeTab === "history"
                 ? SIREN_ASSETS.archiveCrystalOceanBg
+                : activeTab === "voices"
+                ? SIREN_ASSETS.vaultCelestialMirrorBg
                 : SIREN_ASSETS.amphitheaterBg
             }
             alt=""
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover object-center select-none transition-all duration-500 ${
-              activeTab === "cast" || activeTab === "master" || activeTab === "history"
+              activeTab === "voices"
+                ? "brightness-[1.18] contrast-[1.08] saturate-[1.16]"
+                : activeTab === "cast" || activeTab === "master" || activeTab === "history"
                 ? "brightness-[1.08] contrast-[1.06] saturate-[1.12]"
                 : "brightness-[1.06] contrast-[1.03] saturate-[1.08]"
             }`}
           />
+          {activeTab === "voices" && (
+            <img
+              src={SIREN_ASSETS.vaultStardustShimmer}
+              alt=""
+              referrerPolicy="no-referrer"
+              style={{ mixBlendMode: "screen" }}
+              className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-top opacity-80"
+            />
+          )}
         </div>
         {/* Luminous turquoise skylight wash + volumetric god-rays from top-center */}
         <div
@@ -966,6 +979,8 @@ export default function App() {
                 ? "radial-gradient(ellipse 62% 48% at 50% 0%, rgba(103, 232, 249, 0.24) 0%, rgba(14, 116, 144, 0.12) 48%, transparent 78%), linear-gradient(180deg, rgba(3, 18, 30, 0.14) 0%, rgba(3, 16, 28, 0.22) 60%, rgba(2, 10, 18, 0.62) 100%)"
                 : activeTab === "history"
                 ? "radial-gradient(ellipse 68% 50% at 45% 20%, rgba(56, 189, 248, 0.16) 0%, rgba(14, 116, 144, 0.08) 50%, transparent 80%), linear-gradient(180deg, rgba(4, 22, 38, 0.14) 0%, rgba(3, 18, 32, 0.12) 60%, rgba(2, 12, 22, 0.38) 100%)"
+                : activeTab === "voices"
+                ? "radial-gradient(ellipse 72% 42% at 50% 0%, rgba(56, 212, 235, 0.28) 0%, rgba(14, 116, 144, 0.12) 46%, transparent 78%), linear-gradient(180deg, rgba(7, 50, 72, 0.16) 0%, rgba(5, 30, 48, 0.06) 52%, rgba(2, 12, 22, 0.24) 100%)"
                 : "radial-gradient(ellipse 68% 44% at 50% 0%, rgba(165, 243, 252, 0.24) 0%, rgba(34, 211, 238, 0.08) 48%, transparent 78%), linear-gradient(180deg, rgba(6, 26, 44, 0.14) 0%, rgba(7, 30, 48, 0.12) 55%, rgba(4, 18, 32, 0.56) 100%)",
           }}
         />
@@ -975,7 +990,9 @@ export default function App() {
           style={{
             background:
               activeTab === "history"
-                ? "radial-gradient(ellipse 80% 74% at 50% 48%, rgba(2, 12, 22, 0.06) 0%, rgba(2, 10, 20, 0.24) 56%, rgba(1, 8, 16, 0.52) 100%)"
+                ? "radial-gradient(ellipse 80% 74% at 50% 48%, rgba(2, 12, 22, 0.04) 0%, rgba(2, 10, 20, 0.22) 58%, rgba(1, 8, 16, 0.48) 100%)"
+                : activeTab === "voices"
+                ? "radial-gradient(ellipse 86% 80% at 50% 48%, rgba(2, 12, 22, 0) 0%, rgba(2, 10, 20, 0.12) 64%, rgba(1, 8, 16, 0.34) 100%)"
                 : "radial-gradient(ellipse 75% 70% at 50% 48%, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.42) 52%, rgba(0, 0, 0, 0.74) 84%, rgba(0, 0, 0, 0.86) 100%)",
           }}
         />
@@ -1241,6 +1258,16 @@ export default function App() {
           <VoiceVaultTab
             maleVoice={maleVoice}
             femaleVoice={femaleVoice}
+            characters={parsedScript.characters}
+            onAssignCharacterVoice={(charKey, voice) => {
+              handleAssignCharacterVoice(charKey, voice);
+              const char = parsedScript.characters.find((c) => c.key === charKey);
+              setStatusBanner(
+                char
+                  ? `Đã gán giọng ${voice} cho vai ${char.name}.`
+                  : `Đã gán giọng ${voice} cho nhân vật.`
+              );
+            }}
             onAssignDefaultMale={(v) => {
               setMaleVoice(v);
               setStatusBanner(`Đã đặt ${v} làm giọng Nam mặc định.`);
@@ -1249,6 +1276,7 @@ export default function App() {
               setFemaleVoice(v);
               setStatusBanner(`Đã đặt ${v} làm giọng Nữ mặc định.`);
             }}
+            onOpenCastTab={() => setActiveTab("cast")}
           />
         )}
 

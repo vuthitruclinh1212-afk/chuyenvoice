@@ -16,6 +16,11 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Bookmark,
+  Check,
+  Pencil,
+  Trash2,
+  ListMusic,
 } from "lucide-react";
 import {
   ExportQualityKey,
@@ -48,9 +53,25 @@ const SLEEP_QUEUE_STORAGE_KEY = "voxstage_sleep_queue_ids_v1";
 const SLEEP_REPEATS_STORAGE_KEY = "voxstage_sleep_queue_repeats_v1";
 const SLEEP_PAUSE_SEC_STORAGE_KEY = "voxstage_sleep_pause_sec_v1";
 const FAVORITE_IDS_STORAGE_KEY = "voxstage_favorite_history_ids_v1";
+const SLEEP_SAVED_PLAYLISTS_STORAGE_KEY = "voxstage_sleep_saved_playlists_v1";
+const SLEEP_ACTIVE_PLAYLIST_STORAGE_KEY = "voxstage_sleep_active_playlist_id_v1";
+const MAX_SAVED_PLAYLISTS = 5;
 
 type ArchiveCategoryFilter = "all" | "calm" | "stories" | "favorites";
 type TrackRepeatSetting = 1 | 2 | 3 | "inf";
+
+interface SavedSleepPlaylist {
+  id: string;
+  name: string;
+  queueIds: string[];
+  queueRepeats: Record<string, TrackRepeatSetting>;
+  pauseBetweenTracksSec: number;
+  queueLoop: boolean;
+  sleepMinutesPreset: number;
+  gentleFadeEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
 
 const CALM_PRESET_IDS = new Set([
   "asmr_whisper",
@@ -290,6 +311,41 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
   const [currentFadeGain, setCurrentFadeGain] = useState<number>(1);
   const [isSleepOverlayOpen, setIsSleepOverlayOpen] = useState<boolean>(false);
 
+  // Saved Sleep Playlists (up to 5 persistent slots)
+  const [savedPlaylists, setSavedPlaylists] = useState<SavedSleepPlaylist[]>(() => {
+    try {
+      const raw = localStorage.getItem(SLEEP_SAVED_PLAYLISTS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (item): item is SavedSleepPlaylist =>
+            Boolean(
+              item &&
+                typeof item === "object" &&
+                typeof item.id === "string" &&
+                typeof item.name === "string" &&
+                Array.isArray(item.queueIds)
+            )
+        )
+        .slice(0, MAX_SAVED_PLAYLISTS);
+    } catch {
+      return [];
+    }
+  });
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(SLEEP_ACTIVE_PLAYLIST_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [isNamingPlaylist, setIsNamingPlaylist] = useState<boolean>(false);
+  const [draftPlaylistName, setDraftPlaylistName] = useState<string>("");
+  const [renamingPlaylistId, setRenamingPlaylistId] = useState<string | null>(null);
+  const [renamePlaylistDraft, setRenamePlaylistDraft] = useState<string>("");
+  const [playlistNotice, setPlaylistNotice] = useState<string | null>(null);
+
   const currentRepeatDoneRef = useRef<number>(0);
   const pauseTimerRef = useRef<number | null>(null);
   const queueAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -437,6 +493,35 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       // ignore
     }
   }, [pauseBetweenTracksSec]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SLEEP_SAVED_PLAYLISTS_STORAGE_KEY,
+        JSON.stringify(savedPlaylists.slice(0, MAX_SAVED_PLAYLISTS))
+      );
+    } catch {
+      // ignore
+    }
+  }, [savedPlaylists]);
+
+  useEffect(() => {
+    try {
+      if (activePlaylistId) {
+        localStorage.setItem(SLEEP_ACTIVE_PLAYLIST_STORAGE_KEY, activePlaylistId);
+      } else {
+        localStorage.removeItem(SLEEP_ACTIVE_PLAYLIST_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activePlaylistId]);
+
+  useEffect(() => {
+    if (activePlaylistId && !savedPlaylists.some((p) => p.id === activePlaylistId)) {
+      setActivePlaylistId(null);
+    }
+  }, [savedPlaylists, activePlaylistId]);
 
   useEffect(() => {
     applyQueueGainImmediate(currentFadeGain, masterVolume);
@@ -787,6 +872,245 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     });
     if (queueIndex === idx) setQueueIndex(target);
     else if (queueIndex === target) setQueueIndex(idx);
+  };
+
+  const existingTrackIdSet = useMemo(
+    () => new Set([...records.map((r) => r.id), ...externalSleepTracks.map((t) => t.id)]),
+    [records, externalSleepTracks]
+  );
+
+  const isTrackReferencedBySavedPlaylist = (
+    trackId: string,
+    playlists: SavedSleepPlaylist[] = savedPlaylists
+  ) => playlists.some((pl) => pl.queueIds.includes(trackId));
+
+  const buildSnapshotRepeats = (ids: string[]) => {
+    const snap: Record<string, TrackRepeatSetting> = {};
+    for (const id of ids) {
+      if (queueRepeats[id] && queueRepeats[id] !== 1) {
+        snap[id] = queueRepeats[id];
+      }
+    }
+    return snap;
+  };
+
+  const activeSavedPlaylist = useMemo(
+    () => savedPlaylists.find((p) => p.id === activePlaylistId) || null,
+    [savedPlaylists, activePlaylistId]
+  );
+
+  const isActivePlaylistModified = useMemo(() => {
+    if (!activeSavedPlaylist) return false;
+    if (activeSavedPlaylist.queueIds.length !== queueIds.length) return true;
+    for (let i = 0; i < queueIds.length; i++) {
+      if (activeSavedPlaylist.queueIds[i] !== queueIds[i]) return true;
+      const curRep = queueRepeats[queueIds[i]] ?? 1;
+      const savedRep = activeSavedPlaylist.queueRepeats[queueIds[i]] ?? 1;
+      if (curRep !== savedRep) return true;
+    }
+    return (
+      activeSavedPlaylist.pauseBetweenTracksSec !== pauseBetweenTracksSec ||
+      activeSavedPlaylist.queueLoop !== queueLoop ||
+      activeSavedPlaylist.sleepMinutesPreset !== sleepMinutesPreset ||
+      activeSavedPlaylist.gentleFadeEnabled !== gentleFadeEnabled
+    );
+  }, [
+    activeSavedPlaylist,
+    queueIds,
+    queueRepeats,
+    pauseBetweenTracksSec,
+    queueLoop,
+    sleepMinutesPreset,
+    gentleFadeEnabled,
+  ]);
+
+  const handleOpenSaveNewPlaylist = () => {
+    if (queuedTracks.length === 0) {
+      setPlaylistNotice("Chuỗi ngọc đang trống — hãy chọn ít nhất 1 bản thu trước khi lưu.");
+      return;
+    }
+    if (savedPlaylists.length >= MAX_SAVED_PLAYLISTS) {
+      setPlaylistNotice("Đã lưu tối đa 5 danh sách phát. Hãy cập nhật hoặc xóa bớt 1 danh sách cũ.");
+      return;
+    }
+    setPlaylistNotice(null);
+    const defaultName = `Danh sách ngủ ${savedPlaylists.length + 1}`;
+    setDraftPlaylistName(defaultName);
+    setIsNamingPlaylist(true);
+  };
+
+  const handleConfirmSaveNewPlaylist = () => {
+    if (queuedTracks.length === 0 || savedPlaylists.length >= MAX_SAVED_PLAYLISTS) return;
+    const cleanName =
+      draftPlaylistName.trim() || `Danh sách ngủ ${savedPlaylists.length + 1}`;
+    const now = new Date().toISOString();
+    const newPlaylist: SavedSleepPlaylist = {
+      id: `sleep_pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      queueIds: [...queueIds],
+      queueRepeats: buildSnapshotRepeats(queueIds),
+      pauseBetweenTracksSec,
+      queueLoop,
+      sleepMinutesPreset,
+      gentleFadeEnabled,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setSavedPlaylists((prev) => [...prev, newPlaylist].slice(0, MAX_SAVED_PLAYLISTS));
+    setActivePlaylistId(newPlaylist.id);
+    setIsNamingPlaylist(false);
+    setDraftPlaylistName("");
+    setPlaylistNotice(`Đã lưu "${cleanName}" (${newPlaylist.queueIds.length} bản thu).`);
+  };
+
+  const handleUpdateActivePlaylist = () => {
+    if (!activeSavedPlaylist || queuedTracks.length === 0) return;
+    const now = new Date().toISOString();
+    setSavedPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === activeSavedPlaylist.id
+          ? {
+              ...pl,
+              queueIds: [...queueIds],
+              queueRepeats: buildSnapshotRepeats(queueIds),
+              pauseBetweenTracksSec,
+              queueLoop,
+              sleepMinutesPreset,
+              gentleFadeEnabled,
+              updatedAt: now,
+            }
+          : pl
+      )
+    );
+    setPlaylistNotice(`Đã cập nhật "${activeSavedPlaylist.name}".`);
+  };
+
+  const handleLoadSavedPlaylist = async (
+    playlist: SavedSleepPlaylist,
+    autoPlay = false
+  ) => {
+    const validIds = playlist.queueIds.filter((id) => existingTrackIdSet.has(id));
+    stopQueueAudio();
+    currentRepeatDoneRef.current = 0;
+    setQueueIndex(0);
+    setQueueCurrentSec(0);
+    setQueueDurationSec(0);
+    setQueueIds(validIds);
+    setQueueRepeats((prev) => {
+      const next = { ...prev };
+      for (const id of validIds) {
+        if (playlist.queueRepeats[id]) {
+          next[id] = playlist.queueRepeats[id];
+        } else {
+          delete next[id];
+        }
+      }
+      return next;
+    });
+    setPauseBetweenTracksSec(playlist.pauseBetweenTracksSec ?? 5);
+    setQueueLoop(Boolean(playlist.queueLoop));
+    setGentleFadeEnabled(playlist.gentleFadeEnabled ?? true);
+    if (playlist.sleepMinutesPreset > 0) {
+      setSleepMinutesPreset(playlist.sleepMinutesPreset);
+      setSleepRemainingSec(Math.round(playlist.sleepMinutesPreset * 60));
+    } else {
+      setSleepMinutesPreset(0);
+      setSleepRemainingSec(0);
+    }
+    setActivePlaylistId(playlist.id);
+
+    if (validIds.length === 0) {
+      setPlaylistNotice(`"${playlist.name}" không còn bản thu khả dụng trong thư viện.`);
+      return;
+    }
+
+    if (validIds.length < playlist.queueIds.length) {
+      setPlaylistNotice(
+        `Đã nạp "${playlist.name}" (${validIds.length}/${playlist.queueIds.length} bản thu còn tồn tại).`
+      );
+    } else {
+      setPlaylistNotice(null);
+    }
+
+    if (autoPlay) {
+      // Load first track cleanly after state commits
+      const firstId = validIds[0];
+      const rec = records.find((r) => r.id === firstId);
+      const ext = externalSleepTracks.find((t) => t.id === firstId);
+      const firstDuration = rec?.durationSec ?? ext?.durationSec ?? 0;
+      const sourceType = ext ? "uploaded" : "history";
+      revokeActiveAudio();
+      setPlayingId(null);
+      setQueueLoading(true);
+      setQueueDurationSec(firstDuration);
+      try {
+        const blob =
+          sourceType === "uploaded"
+            ? await loadSleepUploadBlob(firstId)
+            : await loadHistoryAudioBlob(firstId);
+        if (blob && queueAudioRef.current) {
+          if (queueBlobUrlRef.current) {
+            URL.revokeObjectURL(queueBlobUrlRef.current);
+          }
+          const url = URL.createObjectURL(blob);
+          queueBlobUrlRef.current = url;
+          ensureQueueGainGraph();
+          const audioEl = queueAudioRef.current;
+          audioEl.src = url;
+          audioEl.currentTime = 0;
+          applyQueueGainImmediate(1, masterVolume);
+          await audioEl.play();
+          setQueueIsPlaying(true);
+        }
+      } catch (err) {
+        console.warn("Saved playlist play error:", err);
+      } finally {
+        setQueueLoading(false);
+      }
+    }
+  };
+
+  const handleCommitRenamePlaylist = (playlistId: string) => {
+    const clean = renamePlaylistDraft.trim();
+    if (clean) {
+      const now = new Date().toISOString();
+      setSavedPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId ? { ...pl, name: clean, updatedAt: now } : pl
+        )
+      );
+    }
+    setRenamingPlaylistId(null);
+    setRenamePlaylistDraft("");
+  };
+
+  const handleDeleteSavedPlaylist = (playlistId: string) => {
+    const target = savedPlaylists.find((p) => p.id === playlistId);
+    const remaining = savedPlaylists.filter((p) => p.id !== playlistId);
+    setSavedPlaylists(remaining);
+    if (activePlaylistId === playlistId) {
+      setActivePlaylistId(null);
+    }
+    if (target) {
+      // Clean up external audio uploads that are no longer in active queue or any remaining playlist
+      const activeSet = new Set(queueIds);
+      const orphanExtIds = externalSleepTracks
+        .filter(
+          (t) =>
+            target.queueIds.includes(t.id) &&
+            !activeSet.has(t.id) &&
+            !remaining.some((pl) => pl.queueIds.includes(t.id))
+        )
+        .map((t) => t.id);
+      if (orphanExtIds.length > 0) {
+        const orphanSet = new Set(orphanExtIds);
+        setExternalSleepTracks((prev) => prev.filter((t) => !orphanSet.has(t.id)));
+        for (const oid of orphanExtIds) {
+          void deleteSleepUploadTrack(oid);
+        }
+      }
+    }
+    setPlaylistNotice(null);
   };
 
   const activateSleepTimer = (minutes: number) => {
@@ -1272,6 +1596,206 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             </div>
           )}
 
+          {/* SAVED SLEEP PLAYLISTS (Up to 5 Instant-Recall Playlists Without Deleting or Rebuilding) */}
+          <div className="relative z-10 w-full mt-3 pt-3 border-t border-[#bae6fd]/20 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#e6cf9b] whitespace-nowrap">
+                <ListMusic className="w-3.5 h-3.5 text-[#f5dfa8] shrink-0" />
+                <span>Danh sách đã lưu</span>
+                <span className="font-mono text-[10.5px] text-[#bfe3f2]/85 tabular-nums">
+                  ({savedPlaylists.length}/{MAX_SAVED_PLAYLISTS})
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeSavedPlaylist && isActivePlaylistModified && queuedTracks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleUpdateActivePlaylist}
+                    title={`Cập nhật danh sách "${activeSavedPlaylist.name}"`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#fff1ca]/18 hover:bg-[#fff1ca]/28 border border-[#f5dfa8]/65 text-[10.5px] font-medium text-[#fff6dc] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                    Cập nhật
+                  </button>
+                )}
+
+                {queuedTracks.length > 0 &&
+                  (savedPlaylists.length < MAX_SAVED_PLAYLISTS ? (
+                    <button
+                      type="button"
+                      onClick={handleOpenSaveNewPlaylist}
+                      title="Lưu chuỗi ngọc hiện tại thành 1 danh sách phát (tối đa 5)"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0f3d5d]/65 hover:bg-[#17527a]/80 border border-[#a5f3fc]/45 text-[10.5px] font-medium text-[#e6f9ff] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Bookmark className="w-3 h-3 text-[#67e8f9]" />
+                      Lưu danh sách
+                    </button>
+                  ) : (
+                    <span
+                      title="Đã đạt tối đa 5 danh sách phát đã lưu"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 border border-white/15 text-[10.5px] font-mono text-[#bfe3f2]/70 whitespace-nowrap shrink-0 tabular-nums"
+                    >
+                      Tối đa 5/5
+                    </span>
+                  ))}
+              </div>
+            </div>
+
+            {playlistNotice && (
+              <div className="rounded-lg bg-[#0b314b]/75 border border-[#f5dfa8]/40 px-2.5 py-1 text-[10.5px] text-[#fff6dc] flex items-center justify-between gap-2">
+                <span className="truncate">{playlistNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setPlaylistNotice(null)}
+                  className="text-[#e6cf9b] hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {isNamingPlaylist && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={draftPlaylistName}
+                  onChange={(e) => setDraftPlaylistName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleConfirmSaveNewPlaylist();
+                    if (e.key === "Escape") setIsNamingPlaylist(false);
+                  }}
+                  placeholder="Tên danh sách ngủ..."
+                  autoFocus
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[#051a2b]/90 border border-[#a5f3fc]/55 text-xs text-white placeholder:text-[#8bbad0] focus:outline-none focus:border-[#f5dfa8]/80"
+                />
+                <button
+                  type="button"
+                  onClick={handleConfirmSaveNewPlaylist}
+                  className="px-2.5 py-1 rounded-lg bg-[#f5dfa8]/25 hover:bg-[#f5dfa8]/35 border border-[#f5dfa8]/70 text-[11px] font-semibold text-[#fff6dc] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Lưu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsNamingPlaylist(false)}
+                  className="p-1 rounded-lg bg-white/10 hover:bg-white/15 text-[#bfe3f2] cursor-pointer shrink-0"
+                  title="Hủy"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {savedPlaylists.length === 0 ? (
+              !isNamingPlaylist && (
+                <p className="text-[11px] text-[#bfe3f2]/75 leading-relaxed">
+                  Chưa có danh sách lưu. Sắp xếp chuỗi ngọc bên dưới rồi bấm{" "}
+                  <span className="text-[#e6f9ff] font-medium">Lưu danh sách</span> để xem &amp; nghe lại nhanh (tối đa 5).
+                </p>
+              )
+            ) : (
+              <div className="space-y-1 max-h-[168px] overflow-y-auto pr-0.5">
+                {savedPlaylists.map((pl) => {
+                  const isActive = activePlaylistId === pl.id;
+                  const isRenaming = renamingPlaylistId === pl.id;
+                  const availableCount = pl.queueIds.filter((id) =>
+                    existingTrackIdSet.has(id)
+                  ).length;
+
+                  return (
+                    <div
+                      key={pl.id}
+                      className={`group/pl flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border transition-all ${
+                        isActive
+                          ? "border-[#f5dfa8]/75 bg-[#fff1ca]/12 text-[#fff8e4]"
+                          : "border-[#bae6fd]/22 bg-white/[0.04] hover:border-[#bae6fd]/45 text-[#d9effa]"
+                      }`}
+                    >
+                      {isRenaming ? (
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={renamePlaylistDraft}
+                            onChange={(e) => setRenamePlaylistDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleCommitRenamePlaylist(pl.id);
+                              if (e.key === "Escape") setRenamingPlaylistId(null);
+                            }}
+                            autoFocus
+                            className="flex-1 min-w-0 px-2 py-0.5 rounded bg-[#051a2b]/95 border border-[#a5f3fc]/55 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleCommitRenamePlaylist(pl.id)}
+                            className="p-1 text-emerald-300 hover:text-emerald-200 cursor-pointer shrink-0"
+                            title="Lưu tên"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingPlaylistId(null)}
+                            className="p-1 text-[#bfe3f2] hover:text-white cursor-pointer shrink-0"
+                            title="Hủy"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleLoadSavedPlaylist(pl, false)}
+                            title={`Mở danh sách "${pl.name}" vào chuỗi ngọc`}
+                            className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
+                          >
+                            <span className="text-xs font-medium truncate">{pl.name}</span>
+                            <span className="font-mono text-[10px] text-[#bfe3f2]/80 tabular-nums whitespace-nowrap shrink-0">
+                              · {availableCount} bài
+                            </span>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleLoadSavedPlaylist(pl, true)}
+                              title={`Phát ngay "${pl.name}"`}
+                              className="p-1 rounded-full text-[#a5f3fc] hover:text-white hover:bg-white/10 cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingPlaylistId(pl.id);
+                                setRenamePlaylistDraft(pl.name);
+                              }}
+                              title="Đổi tên danh sách"
+                              className="p-1 rounded-full text-[#bfe3f2]/70 hover:text-[#fff6dc] opacity-65 group-hover/pl:opacity-100 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedPlaylist(pl.id)}
+                              title="Xóa danh sách đã lưu"
+                              className="p-1 rounded-full text-[#bfe3f2]/70 hover:text-rose-300 opacity-65 group-hover/pl:opacity-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Continuous Silver Moonlight Thread & Pearl Bead Tracklist */}
           <div className="relative z-10 w-full mt-3 pt-1">
             {queuedTracks.length > 0 && (
@@ -1416,7 +1940,10 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                                 onClick={() => {
                                   if (isCurrent && queueIsPlaying) stopQueueAudio();
                                   setQueueIds((prev) => prev.filter((id) => id !== track.id));
-                                  if (track.sourceType === "uploaded") {
+                                  if (
+                                    track.sourceType === "uploaded" &&
+                                    !isTrackReferencedBySavedPlaylist(track.id)
+                                  ) {
                                     setExternalSleepTracks((prev) =>
                                       prev.filter((t) => t.id !== track.id)
                                     );
@@ -1470,8 +1997,25 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                   onClick={() => {
                     stopQueueAudio();
                     setQueueIds([]);
-                    setExternalSleepTracks([]);
-                    void clearAllSleepUploadTracks();
+                    setActivePlaylistId(null);
+                    const protectedExtIds = new Set(
+                      savedPlaylists.flatMap((pl) => pl.queueIds)
+                    );
+                    const deletableExt = externalSleepTracks.filter(
+                      (t) => !protectedExtIds.has(t.id)
+                    );
+                    if (protectedExtIds.size === 0) {
+                      setExternalSleepTracks([]);
+                      void clearAllSleepUploadTracks();
+                    } else if (deletableExt.length > 0) {
+                      const delSet = new Set(deletableExt.map((t) => t.id));
+                      setExternalSleepTracks((prev) =>
+                        prev.filter((t) => !delSet.has(t.id))
+                      );
+                      for (const t of deletableExt) {
+                        void deleteSleepUploadTrack(t.id);
+                      }
+                    }
                     setQueueIndex(0);
                   }}
                   className="text-rose-200/85 hover:text-rose-100 cursor-pointer"

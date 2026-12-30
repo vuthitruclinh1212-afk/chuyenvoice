@@ -39,7 +39,7 @@ export function loadCustomVoiceProfiles(): CustomVoiceProfile[] {
   }
 }
 
-function saveCustomVoiceProfiles(list: CustomVoiceProfile[]) {
+export function saveCustomVoiceProfiles(list: CustomVoiceProfile[]) {
   try {
     window.localStorage.setItem(CUSTOM_VOICES_KEY, JSON.stringify(list));
   } catch {
