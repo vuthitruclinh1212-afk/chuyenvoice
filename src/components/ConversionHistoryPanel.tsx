@@ -55,7 +55,7 @@ const SLEEP_PAUSE_SEC_STORAGE_KEY = "voxstage_sleep_pause_sec_v1";
 const FAVORITE_IDS_STORAGE_KEY = "voxstage_favorite_history_ids_v1";
 const SLEEP_SAVED_PLAYLISTS_STORAGE_KEY = "voxstage_sleep_saved_playlists_v1";
 const SLEEP_ACTIVE_PLAYLIST_STORAGE_KEY = "voxstage_sleep_active_playlist_id_v1";
-const MAX_SAVED_PLAYLISTS = 5;
+const MAX_SAVED_PLAYLISTS = 10;
 
 type ArchiveCategoryFilter = "all" | "calm" | "stories" | "favorites";
 type TrackRepeatSetting = 1 | 2 | 3 | "inf";
@@ -105,8 +105,6 @@ function readAudioFileDurationSec(file: Blob): Promise<number> {
     audio.src = url;
   });
 }
-
-const MAX_EDITABLE_RECENT_SCRIPTS = 10;
 
 export function getEditableScriptFromHistory(record: HistoryRecordMeta): string {
   if (typeof record.scriptText === "string" && record.scriptText.trim().length > 0) {
@@ -539,13 +537,6 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
     });
   }, [records, externalSleepTracks, externalTracksLoaded]);
 
-  const recentEditableIds = useMemo(() => {
-    const sortedRecent = [...records]
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, MAX_EDITABLE_RECENT_SCRIPTS);
-    return new Set(sortedRecent.map((r) => r.id));
-  }, [records]);
-
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
   const filteredRecords = useMemo(() => {
@@ -930,7 +921,9 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
       return;
     }
     if (savedPlaylists.length >= MAX_SAVED_PLAYLISTS) {
-      setPlaylistNotice("Đã lưu tối đa 5 danh sách phát. Hãy cập nhật hoặc xóa bớt 1 danh sách cũ.");
+      setPlaylistNotice(
+        `Đã lưu tối đa ${MAX_SAVED_PLAYLISTS} danh sách phát. Hãy cập nhật hoặc xóa bớt 1 danh sách cũ.`
+      );
       return;
     }
     setPlaylistNotice(null);
@@ -1481,7 +1474,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                     isExporting={exportingId === record.id}
                     isQueued={queueIds.includes(record.id)}
                     isFavorite={favoriteSet.has(record.id)}
-                    canEditScript={recentEditableIds.has(record.id)}
+                    canEditScript={true}
                     quality={rowQualityMap[record.id] || "mp3_320"}
                     playProgressRatio={progressRatio}
                     onChangeQuality={(q) =>
@@ -1596,7 +1589,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
             </div>
           )}
 
-          {/* SAVED SLEEP PLAYLISTS (Up to 5 Instant-Recall Playlists Without Deleting or Rebuilding) */}
+          {/* SAVED SLEEP PLAYLISTS (Up to 10 Instant-Recall Playlists Without Deleting or Rebuilding) */}
           <div className="relative z-10 w-full mt-3 pt-3 border-t border-[#bae6fd]/20 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#e6cf9b] whitespace-nowrap">
@@ -1625,7 +1618,7 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                     <button
                       type="button"
                       onClick={handleOpenSaveNewPlaylist}
-                      title="Lưu chuỗi ngọc hiện tại thành 1 danh sách phát (tối đa 5)"
+                      title={`Lưu chuỗi ngọc hiện tại thành 1 danh sách phát (tối đa ${MAX_SAVED_PLAYLISTS})`}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0f3d5d]/65 hover:bg-[#17527a]/80 border border-[#a5f3fc]/45 text-[10.5px] font-medium text-[#e6f9ff] whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Bookmark className="w-3 h-3 text-[#67e8f9]" />
@@ -1633,10 +1626,10 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
                     </button>
                   ) : (
                     <span
-                      title="Đã đạt tối đa 5 danh sách phát đã lưu"
+                      title={`Đã đạt tối đa ${MAX_SAVED_PLAYLISTS} danh sách phát đã lưu`}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 border border-white/15 text-[10.5px] font-mono text-[#bfe3f2]/70 whitespace-nowrap shrink-0 tabular-nums"
                     >
-                      Tối đa 5/5
+                      Tối đa {MAX_SAVED_PLAYLISTS}/{MAX_SAVED_PLAYLISTS}
                     </span>
                   ))}
               </div>
@@ -1692,11 +1685,11 @@ export const ConversionHistoryPanel: React.FC<ConversionHistoryPanelProps> = ({
               !isNamingPlaylist && (
                 <p className="text-[11px] text-[#bfe3f2]/75 leading-relaxed">
                   Chưa có danh sách lưu. Sắp xếp chuỗi ngọc bên dưới rồi bấm{" "}
-                  <span className="text-[#e6f9ff] font-medium">Lưu danh sách</span> để xem &amp; nghe lại nhanh (tối đa 5).
+                  <span className="text-[#e6f9ff] font-medium">Lưu danh sách</span> để xem &amp; nghe lại nhanh (tối đa {MAX_SAVED_PLAYLISTS}).
                 </p>
               )
             ) : (
-              <div className="space-y-1 max-h-[168px] overflow-y-auto pr-0.5">
+              <div className="space-y-1 max-h-[200px] overflow-y-auto pr-0.5">
                 {savedPlaylists.map((pl) => {
                   const isActive = activePlaylistId === pl.id;
                   const isRenaming = renamingPlaylistId === pl.id;
